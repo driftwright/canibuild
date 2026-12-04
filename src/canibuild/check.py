@@ -1,0 +1,349 @@
+"""Check one lockfile against one target using PyPI metadata and build rules."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
+from . import lockfiles, rules
+from .fixes import fixes_for
+from .model import Artifact, Finding, Pin, Report, Severity
+from .pypi import FetchError, FileInfo, Index
+from .sdist import SdistError, inspect_sdist
+from .target import Target, wheel_is_compatible
+
+DEFAULT_TOOLS: dict[str, tuple[str, ...]] = {
+    "uv.lock": ("uv",),
+    "pylock": ("pip", "uv pip"),
+    "requirements": ("pip", "uv pip"),
+}
+
+
+def _admits(info: FileInfo, target: Target) -> bool:
+    if not info.requires_python:
+        return True
+    try:
+        return SpecifierSet(info.requires_python).contains(target.python_full, prereleases=True)
+    except InvalidSpecifier:
+        return True
+
+
+def _release_admits(files: Sequence[FileInfo], target: Target) -> bool:
+    return any(_admits(item, target) for item in files)
+
+
+def _satisfies(specifier: str | None, version: Version) -> bool:
+    if specifier is None:
+        return True
+    try:
+        return SpecifierSet(specifier).contains(version, prereleases=True)
+    except InvalidSpecifier:
+        return True
+
+
+def _latest(index: Index, pin: Pin, target: Target) -> Version | None:
+    for version in index.versions(pin.name):
+        if not _satisfies(pin.specifier, version):
+            continue
+        files = index.release_files(pin.name, str(version))
+        if _release_admits(files, target):
+            return version
+    return None
+
+
+def _upgrade(index: Index, pin: Pin, target: Target) -> str | None:
+    if pin.version is None:
+        return None
+    try:
+        pinned = Version(pin.version)
+    except InvalidVersion:
+        return None
+    tags = target.tags()
+    compatible: list[Version] = []
+    examined = 0
+    for version in index.versions(pin.name):
+        if version <= pinned:
+            continue
+        examined += 1
+        if examined > 30:
+            break
+        try:
+            files = index.release_files(pin.name, str(version))
+        except (FetchError, OSError, ValueError):
+            continue
+        if any(
+            item.packagetype == "bdist_wheel"
+            and not item.yanked
+            and wheel_is_compatible(item.filename, tags)
+            for item in files
+        ):
+            compatible.append(version)
+    return str(min(compatible)) if compatible else None
+
+
+class _SharedVersions:
+    def __init__(self, index: Index, target: Target) -> None:
+        self._index = index
+        self._target = target
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[Version, ...]] = {}
+
+    def get(self, name: str) -> tuple[Version, ...]:
+        with self._lock:
+            cached = self._cache.get(name)
+            if cached is not None:
+                return cached
+        try:
+            versions = tuple(
+                version
+                for version in self._index.versions(name)
+                if _release_admits(self._index.release_files(name, str(version)), self._target)
+            )
+        except (FetchError, OSError, ValueError):
+            versions = ()
+        with self._lock:
+            self._cache[name] = versions
+            return versions
+
+
+@dataclass(frozen=True)
+class _PinResult:
+    checked: int = 0
+    builds: int = 0
+    skipped: tuple[str, ...] = ()
+    findings: tuple[Finding, ...] = ()
+
+
+def _with_fixes(
+    findings: list[Finding],
+    pin: Pin,
+    *,
+    upgrade_to: str | None,
+    tools: Sequence[str],
+    note: str | None,
+) -> list[Finding]:
+    result: list[Finding] = []
+    for finding in findings:
+        evidence = finding.evidence
+        if note is not None:
+            evidence = evidence + (note,)
+        if finding.severity.rank > Severity.INFO.rank:
+            fixes = fixes_for(finding, upgrade_to=upgrade_to, tools=tools)
+            result.append(replace(finding, evidence=evidence, fixes=fixes))
+        else:
+            result.append(replace(finding, evidence=evidence))
+    return result
+
+
+def _check_pin(
+    pin: Pin,
+    *,
+    target: Target,
+    index: Index,
+    tools: Sequence[str],
+    shared: _SharedVersions,
+    note: str | None = None,
+) -> _PinResult:
+    tags = target.tags()
+    release: list[FileInfo] | None = None
+
+    def release_files() -> list[FileInfo]:
+        nonlocal release
+        if release is None:
+            assert pin.version is not None
+            release = index.release_files(pin.name, pin.version)
+        return release
+
+    if pin.wheels is None:
+        wheels = [
+            item.filename
+            for item in release_files()
+            if item.packagetype == "bdist_wheel" and not item.yanked
+        ]
+    else:
+        wheels = [artifact.filename for artifact in pin.wheels]
+
+    if any(wheel_is_compatible(filename, tags) for filename in wheels):
+        return _PinResult(checked=1)
+
+    if pin.sdist is not None:
+        sdist: Artifact | None = pin.sdist
+    else:
+        sdists = [
+            item for item in release_files() if item.packagetype == "sdist" and not item.yanked
+        ]
+        sdist = Artifact(filename=sdists[0].filename, url=sdists[0].url) if sdists else None
+
+    if sdist is None:
+        finding = Finding(
+            package=pin.name,
+            version=pin.version,
+            severity=Severity.ERROR,
+            rule="no-installable-file",
+            message=f"no wheel for {target.describe()} and no sdist",
+        )
+        upgrade_to = _upgrade(index, pin, target)
+        return _PinResult(
+            findings=tuple(
+                _with_fixes(
+                    [finding],
+                    pin,
+                    upgrade_to=upgrade_to,
+                    tools=tools,
+                    note=note,
+                )
+            )
+        )
+
+    if sdist.url is None:
+        raise SdistError(f"{sdist.filename}: no download URL")
+    data = index.download(sdist.url, sdist.filename)
+    info = inspect_sdist(data, sdist.filename)
+    findings = rules.analyze(
+        info,
+        package=pin.name,
+        version=pin.version,
+        python=target.python,
+        setuptools_versions=shared.get("setuptools"),
+        numpy_versions=shared.get("numpy"),
+    )
+    if not any(finding.severity.rank > Severity.INFO.rank for finding in findings):
+        findings.append(
+            Finding(
+                package=pin.name,
+                version=pin.version,
+                severity=Severity.INFO,
+                rule="builds-from-source",
+                message=(f"no wheel for {target.describe()}; pip/uv will build it from the sdist"),
+            )
+        )
+    upgrade_to = None
+    if any(finding.severity.rank > Severity.INFO.rank for finding in findings):
+        upgrade_to = _upgrade(index, pin, target)
+    return _PinResult(
+        builds=1,
+        findings=tuple(
+            _with_fixes(
+                findings,
+                pin,
+                upgrade_to=upgrade_to,
+                tools=tools,
+                note=note,
+            )
+        ),
+    )
+
+
+def _effective_pins(
+    pins: Sequence[Pin], index: Index, target: Target
+) -> tuple[list[tuple[Pin, str | None]], list[str], list[Finding]]:
+    effective: list[tuple[Pin, str | None]] = []
+    skipped: list[str] = []
+    findings: list[Finding] = []
+    seen: set[tuple[str, str | None]] = set()
+    for pin in pins:
+        key = (pin.key, pin.version)
+        if key in seen:
+            continue
+        seen.add(key)
+        if pin.source != "registry":
+            skipped.append(f"{pin.name}: {pin.source} source, not checked")
+            continue
+        if pin.version is not None:
+            effective.append((pin, None))
+            continue
+        try:
+            version = _latest(index, pin, target)
+        except (FetchError, OSError, ValueError) as exc:
+            findings.append(
+                Finding(
+                    package=pin.name,
+                    version=None,
+                    severity=Severity.WARNING,
+                    rule="not-checked",
+                    message=str(exc),
+                )
+            )
+            continue
+        if version is None:
+            skipped.append(f"{pin.name}: no version satisfies the specifier")
+            continue
+        effective.append(
+            (
+                replace(
+                    pin,
+                    version=str(version),
+                    specifier=None,
+                    wheels=None,
+                    sdist=None,
+                ),
+                f"resolved to latest {version}",
+            )
+        )
+    return effective, skipped, findings
+
+
+def check(
+    path: Path,
+    target: Target,
+    index: Index,
+    *,
+    tools: Sequence[str] | None = None,
+    jobs: int = 8,
+) -> Report:
+    """Check every registry pin in a lockfile for the given target."""
+
+    pins = lockfiles.load(path, target.marker_env())
+    if tools is None:
+        tools = DEFAULT_TOOLS.get(lockfiles.detect_format(path), ("pip", "uv pip"))
+    shared = _SharedVersions(index, target)
+    effective, skipped, findings = _effective_pins(pins, index, target)
+
+    def run(item: tuple[Pin, str | None]) -> _PinResult:
+        pin, note = item
+        try:
+            return _check_pin(
+                pin,
+                target=target,
+                index=index,
+                tools=tools,
+                shared=shared,
+                note=note,
+            )
+        except (FetchError, OSError, SdistError, ValueError) as exc:
+            return _PinResult(
+                findings=(
+                    Finding(
+                        package=pin.name,
+                        version=pin.version,
+                        severity=Severity.WARNING,
+                        rule="not-checked",
+                        message=str(exc),
+                    ),
+                )
+            )
+
+    results: list[_PinResult] = []
+    if effective:
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            results = list(pool.map(run, effective))
+
+    report = Report(
+        lockfile=str(path),
+        target=target.describe(),
+        skipped=list(skipped),
+        findings=list(findings),
+    )
+    for result in results:
+        report.checked += result.checked
+        report.builds_from_source += result.builds
+        report.skipped.extend(result.skipped)
+        report.findings.extend(result.findings)
+    report.findings.sort(key=lambda finding: (-finding.severity.rank, finding.package.lower()))
+    return report
