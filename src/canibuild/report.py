@@ -54,7 +54,7 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
 
     lines = [
         f"canibuild: {report.lockfile} for {report.target}",
-        f"{checked} pinned packages checked, {builds} build from source, "
+        f"{checked} packages checked, {builds} build from source, "
         f"{len(errors)} will fail, {len(warnings)} may fail",
     ]
 
@@ -89,6 +89,7 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
             lines.append("Builds from source with no known problem: " + ", ".join(clean))
 
     if report.skipped:
+        lines.append("")
         if verbose:
             lines.append(f"Not checked: {len(report.skipped)}")
             lines.extend(f"  {entry}" for entry in report.skipped)
@@ -96,6 +97,7 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
             lines.append(f"Not checked: {len(report.skipped)} ({', '.join(report.skipped)})")
 
     if not problems:
+        lines.append("")
         lines.append("No build failures found.")
 
     return "\n".join(lines)
