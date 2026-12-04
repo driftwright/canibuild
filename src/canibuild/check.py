@@ -122,6 +122,7 @@ def _with_fixes(
     upgrade_to: str | None,
     tools: Sequence[str],
     note: str | None,
+    lockfile: str = "requirements.txt",
 ) -> list[Finding]:
     result: list[Finding] = []
     for finding in findings:
@@ -129,7 +130,7 @@ def _with_fixes(
         if note is not None:
             evidence = evidence + (note,)
         if finding.severity.rank > Severity.INFO.rank:
-            fixes = fixes_for(finding, upgrade_to=upgrade_to, tools=tools)
+            fixes = fixes_for(finding, upgrade_to=upgrade_to, tools=tools, lockfile=lockfile)
             result.append(replace(finding, evidence=evidence, fixes=fixes))
         else:
             result.append(replace(finding, evidence=evidence))
@@ -144,6 +145,7 @@ def _check_pin(
     tools: Sequence[str],
     shared: _SharedVersions,
     note: str | None = None,
+    lockfile: str = "requirements.txt",
 ) -> _PinResult:
     tags = target.tags()
     release: list[FileInfo] | None = None
@@ -195,6 +197,7 @@ def _check_pin(
                     upgrade_to=upgrade_to,
                     tools=tools,
                     note=note,
+                    lockfile=lockfile,
                 )
             )
         )
@@ -234,6 +237,7 @@ def _check_pin(
                 upgrade_to=upgrade_to,
                 tools=tools,
                 note=note,
+                lockfile=lockfile,
             )
         ),
     )
@@ -321,6 +325,7 @@ def check(
                 tools=tools,
                 shared=shared,
                 note=note,
+                lockfile=Path(path).name,
             )
         except (FetchError, OSError, SdistError, ValueError) as exc:
             return _PinResult(

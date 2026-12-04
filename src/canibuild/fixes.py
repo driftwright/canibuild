@@ -39,7 +39,9 @@ def _upgrade_fix(package: str, version: str, tools: Sequence[str]) -> Fix:
     )
 
 
-def _build_constraint_fixes(finding: Finding, constraint: str, tools: Sequence[str]) -> list[Fix]:
+def _build_constraint_fixes(
+    finding: Finding, constraint: str, tools: Sequence[str], lockfile: str
+) -> list[Fix]:
     package = finding.package
     name, operator = _split(constraint)
     requested = set(tools)
@@ -66,7 +68,7 @@ def _build_constraint_fixes(finding: Finding, constraint: str, tools: Sequence[s
                 summary="Pass a build constraints file",
                 snippet=(
                     f"echo '{constraint}' > build-constraints.txt\n"
-                    "uv pip install -b build-constraints.txt -r requirements.txt"
+                    f"uv pip install -b build-constraints.txt -r {lockfile}"
                 ),
             )
         )
@@ -78,7 +80,7 @@ def _build_constraint_fixes(finding: Finding, constraint: str, tools: Sequence[s
                 snippet=(
                     f"echo '{constraint}' > build-constraints.txt\n"
                     "pip install --build-constraint build-constraints.txt "
-                    "-r requirements.txt"
+                    f"-r {lockfile}"
                 ),
             )
         )
@@ -90,7 +92,7 @@ def _build_constraint_fixes(finding: Finding, constraint: str, tools: Sequence[s
                 ),
                 snippet=(
                     f"echo '{constraint}' > build-constraints.txt\n"
-                    "PIP_CONSTRAINT=build-constraints.txt pip install -r requirements.txt"
+                    f"PIP_CONSTRAINT=build-constraints.txt pip install -r {lockfile}"
                 ),
             )
         )
@@ -138,14 +140,20 @@ def _missing_requirement_fixes(finding: Finding, missing: str, tools: Sequence[s
     return fixes
 
 
-def fixes_for(finding: Finding, *, upgrade_to: str | None, tools: Sequence[str]) -> tuple[Fix, ...]:
+def fixes_for(
+    finding: Finding,
+    *,
+    upgrade_to: str | None,
+    tools: Sequence[str],
+    lockfile: str = "requirements.txt",
+) -> tuple[Fix, ...]:
     """Return the fixes to show for one finding, upgrade first when relevant."""
 
     fixes: list[Fix] = []
     if upgrade_to is not None:
         fixes.append(_upgrade_fix(finding.package, upgrade_to, tools))
     if finding.build_constraint is not None:
-        fixes.extend(_build_constraint_fixes(finding, finding.build_constraint, tools))
+        fixes.extend(_build_constraint_fixes(finding, finding.build_constraint, tools, lockfile))
     if finding.missing_requirement is not None:
         fixes.extend(_missing_requirement_fixes(finding, finding.missing_requirement, tools))
     return tuple(fixes)

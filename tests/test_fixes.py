@@ -119,3 +119,18 @@ def test_fixes_are_limited_to_the_requested_tools() -> None:
     result = fixes_for(finding(), upgrade_to=None, tools=["poetry"])
 
     assert {fix.tool for fix in result} == {"poetry"}
+
+
+def test_pip_snippets_name_the_lockfile_being_checked() -> None:
+    finding = Finding(
+        package="flatdict",
+        version="4.0.1",
+        severity=Severity.ERROR,
+        rule="pkg-resources",
+        message="m",
+        build_constraint="setuptools<82",
+    )
+
+    fixes = fixes_for(finding, upgrade_to=None, tools=("pip", "uv pip"), lockfile="pylock.toml")
+
+    assert all(fix.snippet.endswith("-r pylock.toml") for fix in fixes)
