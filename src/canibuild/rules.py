@@ -1,0 +1,587 @@
+"""Build rules for inspecting source distributions without running them."""
+
+from __future__ import annotations
+
+import ast
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+from .model import Finding, Severity
+from .sdist import SdistInfo
+
+LEGACY_REQUIRES = ["setuptools>=40.8.0"]
+LEGACY_BACKEND = "setuptools.build_meta:__legacy__"
+IMPORT_EXCEPTIONS = {
+    "ImportError",
+    "ModuleNotFoundError",
+    "Exception",
+    "BaseException",
+}
+EXCLUDED_MODULES = {
+    "setuptools",
+    "distutils",
+    "pkg_resources",
+    "_distutils_hack",
+    "__future__",
+}
+PROVIDED_BY: dict[str, set[str]] = {
+    "numpy": {"numpy", "oldest-supported-numpy"},
+    "cython": {"cython"},
+    "pybind11": {"pybind11"},
+    "setuptools_scm": {"setuptools-scm"},
+    "cffi": {"cffi"},
+    "torch": {"torch"},
+    "skbuild": {"scikit-build"},
+    "pkgconfig": {"pkgconfig"},
+    "wheel": {"wheel"},
+    "mypy": {"mypy"},
+    "setuptools_rust": {"setuptools-rust"},
+    "versioneer": {"versioneer"},
+    "packaging": {"packaging"},
+    "toml": {"toml"},
+    "yaml": {"pyyaml"},
+    "jinja2": {"jinja2"},
+}
+
+
+@dataclass(frozen=True)
+class RemovedApi:
+    module: str | None
+    attr: str | None
+    removed_in: Version
+    rule: str
+    name: str
+
+
+REMOVED_SETUPTOOLS_APIS: list[RemovedApi] = [
+    RemovedApi(
+        "setuptools.command.easy_install",
+        None,
+        Version("80.3.0"),
+        "setuptools-easy-install",
+        "setuptools.command.easy_install",
+    ),
+    RemovedApi(
+        "setuptools.package_index",
+        None,
+        Version("80.3.0"),
+        "setuptools-easy-install",
+        "setuptools.package_index",
+    ),
+    RemovedApi(
+        "setuptools.command.test",
+        None,
+        Version("72.0.0"),
+        "setuptools-test-command",
+        "setuptools.command.test",
+    ),
+    RemovedApi(
+        "setuptools.dep_util",
+        None,
+        Version("70.0.0"),
+        "setuptools-dep-util",
+        "setuptools.dep_util",
+    ),
+    RemovedApi(
+        None,
+        "use_2to3",
+        Version("58.0.0"),
+        "setuptools-use-2to3",
+        "use_2to3",
+    ),
+]
+
+
+@dataclass(frozen=True)
+class BuildEnv:
+    requires: list[str]
+    backend: str
+    runs_setup_py: bool
+    setuptools: Version | None
+
+
+@dataclass(frozen=True)
+class _Import:
+    module: str
+    lineno: int
+    guarded: bool
+    file: str
+    display: str
+
+
+@dataclass(frozen=True)
+class _SetupCall:
+    file: str
+    lineno: int
+    keywords: frozenset[str]
+
+
+def _parse_requirement(text: str) -> Requirement | None:
+    try:
+        return Requirement(text)
+    except InvalidRequirement:
+        return None
+
+
+def _marker_allows(text: str, python: tuple[int, int]) -> bool:
+    requirement = _parse_requirement(text)
+    if requirement is None or requirement.marker is None:
+        return True
+    try:
+        return requirement.marker.evaluate({"python_version": f"{python[0]}.{python[1]}"})
+    except Exception:
+        return True
+
+
+def _effective_requires(info: SdistInfo, python: tuple[int, int]) -> list[str]:
+    raw = LEGACY_REQUIRES if info.build_requires is None else info.build_requires
+    return [item for item in raw if _marker_allows(item, python)]
+
+
+def _specifiers(requires: Sequence[str], name: str) -> list[Any]:
+    result = []
+    for item in requires:
+        requirement = _parse_requirement(item)
+        if requirement is None:
+            continue
+        if canonicalize_name(requirement.name) == name:
+            result.append(requirement.specifier)
+    return result
+
+
+def _has_requirement(requires: Sequence[str], name: str) -> bool:
+    return bool(_specifiers(requires, name))
+
+
+def _newest(candidates: Sequence[Version]) -> Version | None:
+    stable = [version for version in candidates if not version.is_prerelease]
+    if stable:
+        return max(stable)
+    return max(candidates) if candidates else None
+
+
+def _selected_version(
+    requires: Sequence[str], name: str, versions: Sequence[Version]
+) -> Version | None:
+    specs = _specifiers(requires, name)
+    if not specs:
+        return None
+    candidates = [
+        version
+        for version in versions
+        if not version.is_prerelease and all(specifier.contains(version) for specifier in specs)
+    ]
+    return _newest(candidates)
+
+
+def _build_env(
+    info: SdistInfo, setuptools_versions: Sequence[Version], python: tuple[int, int]
+) -> BuildEnv:
+    requires = _effective_requires(info, python)
+    backend = info.build_backend or LEGACY_BACKEND
+    has_setuptools = _has_requirement(requires, "setuptools")
+    setuptools = (
+        _selected_version(requires, "setuptools", setuptools_versions) if has_setuptools else None
+    )
+    return BuildEnv(
+        requires=requires,
+        backend=backend,
+        runs_setup_py=backend.startswith("setuptools") and info.setup_py is not None,
+        setuptools=setuptools,
+    )
+
+
+def build_env(info: SdistInfo, setuptools_versions: Sequence[Version]) -> BuildEnv:
+    """Return the build environment a fresh isolated build would create."""
+
+    return _build_env(info, setuptools_versions, (sys.version_info[0], sys.version_info[1]))
+
+
+def _handler_catches_import(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return True
+    names: set[str] = set()
+
+    def collect(node: ast.AST) -> None:
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.Tuple):
+            for element in node.elts:
+                collect(element)
+
+    collect(handler.type)
+    return bool(names & IMPORT_EXCEPTIONS)
+
+
+def _call_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+class _Collector(ast.NodeVisitor):
+    def __init__(self, filename: str) -> None:
+        self.filename = filename
+        self.guarded = 0
+        self.imports: list[_Import] = []
+        self.setup_calls: list[_SetupCall] = []
+
+    def _add(self, module: str, lineno: int, display: str) -> None:
+        if not module:
+            return
+        self.imports.append(
+            _Import(
+                module=module,
+                lineno=lineno,
+                guarded=self.guarded > 0,
+                file=self.filename,
+                display=display,
+            )
+        )
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            display = f"import {alias.name}"
+            if alias.asname:
+                display += f" as {alias.asname}"
+            self._add(alias.name, node.lineno, display)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level:
+            self.generic_visit(node)
+            return
+        names = ", ".join(
+            alias.name + (f" as {alias.asname}" if alias.asname else "") for alias in node.names
+        )
+        module = node.module or ""
+        display = f"from {module} import {names}"
+        self._add(module, node.lineno, display)
+        for alias in node.names:
+            if alias.name != "*":
+                self._add(f"{module}.{alias.name}", node.lineno, display)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        name = _call_name(node.func)
+        if name == "__import__" and node.args:
+            argument = node.args[0]
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                self._add(
+                    argument.value,
+                    node.lineno,
+                    f'__import__("{argument.value}")',
+                )
+        elif name == "import_module" and isinstance(node.func, ast.Attribute):
+            value = node.func.value
+            if isinstance(value, ast.Name) and value.id == "importlib" and node.args:
+                argument = node.args[0]
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    self._add(
+                        argument.value,
+                        node.lineno,
+                        f'importlib.import_module("{argument.value}")',
+                    )
+        if name == "setup":
+            keywords = frozenset(
+                keyword.arg for keyword in node.keywords if keyword.arg is not None
+            )
+            self.setup_calls.append(
+                _SetupCall(file=self.filename, lineno=node.lineno, keywords=keywords)
+            )
+        self.generic_visit(node)
+
+    def _visit_try(self, node: ast.Try) -> None:
+        guarded = any(_handler_catches_import(handler) for handler in node.handlers)
+        if guarded:
+            self.guarded += 1
+        for statement in node.body:
+            self.visit(statement)
+        if guarded:
+            self.guarded -= 1
+        for handler in node.handlers:
+            self.visit(handler)
+        for statement in node.orelse:
+            self.visit(statement)
+        for statement in node.finalbody:
+            self.visit(statement)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self._visit_try(node)
+
+    def visit_TryStar(self, node: Any) -> None:
+        self._visit_try(node)
+
+
+def _local_file(module: str, files: dict[str, str]) -> str | None:
+    path = module.replace(".", "/")
+    if not path:
+        return None
+    for candidate in (
+        f"{path}.py",
+        f"{path}/__init__.py",
+        f"src/{path}.py",
+        f"src/{path}/__init__.py",
+    ):
+        if candidate in files:
+            return candidate
+    return None
+
+
+def _is_local(module: str, files: dict[str, str]) -> bool:
+    return (
+        _local_file(module, files) is not None
+        or _local_file(module.split(".")[0], files) is not None
+    )
+
+
+def _scan_file(
+    filename: str,
+    text: str,
+    files: dict[str, str],
+    depth: int,
+    seen: set[str],
+    imports: list[_Import],
+    setup_calls: list[_SetupCall],
+) -> None:
+    try:
+        tree = ast.parse(text, filename=filename)
+    except SyntaxError:
+        if filename == "setup.py":
+            raise
+        return
+    collector = _Collector(filename)
+    collector.visit(tree)
+    imports.extend(collector.imports)
+    setup_calls.extend(collector.setup_calls)
+    if depth >= 3:
+        return
+    for item in collector.imports:
+        local = _local_file(item.module, files)
+        if local is None or local in seen:
+            continue
+        seen.add(local)
+        _scan_file(
+            local,
+            files[local],
+            files,
+            depth + 1,
+            seen,
+            imports,
+            setup_calls,
+        )
+
+
+def _evidence(item: _Import) -> str:
+    return f"{item.file}:{item.lineno}: {item.display}"
+
+
+def _matches(module: str, prefix: str) -> bool:
+    return module == prefix or module.startswith(prefix + ".")
+
+
+def _constraint_bound(version: Version) -> str:
+    release = list(version.release)
+    while release and release[-1] == 0:
+        release.pop()
+    if not release:
+        return str(version)
+    return ".".join(str(part) for part in release)
+
+
+def _provides(module: str, provided: set[str]) -> bool:
+    if str(canonicalize_name(module)) in provided:
+        return True
+    names = PROVIDED_BY.get(module.lower(), set())
+    return bool(names & provided)
+
+
+def _provided_names(requires: Sequence[str]) -> set[str]:
+    result: set[str] = set()
+    for item in requires:
+        requirement = _parse_requirement(item)
+        if requirement is not None:
+            result.add(str(canonicalize_name(requirement.name)))
+    return result
+
+
+def _guarded_imports(imports: Sequence[_Import], module: str) -> list[_Import]:
+    return [item for item in imports if not item.guarded and _matches(item.module, module)]
+
+
+def analyze(
+    info: SdistInfo,
+    *,
+    package: str,
+    version: str | None,
+    python: tuple[int, int],
+    setuptools_versions: Sequence[Version],
+    numpy_versions: Sequence[Version] = (),
+) -> list[Finding]:
+    """Check one sdist and return findings ordered by severity then rule id."""
+
+    env = _build_env(info, setuptools_versions, python)
+    findings: list[Finding] = []
+    imports: list[_Import] = []
+    setup_calls: list[_SetupCall] = []
+
+    def add(
+        severity: Severity,
+        rule: str,
+        message: str,
+        *,
+        evidence: tuple[str, ...] = (),
+        build_constraint: str | None = None,
+    ) -> None:
+        findings.append(
+            Finding(
+                package=package,
+                version=version,
+                severity=severity,
+                rule=rule,
+                message=message,
+                evidence=evidence,
+                build_constraint=build_constraint,
+            )
+        )
+
+    if info.setup_py is not None:
+        try:
+            _scan_file("setup.py", info.setup_py, info.files, 0, {"setup.py"}, imports, setup_calls)
+        except SyntaxError as exc:
+            if env.runs_setup_py:
+                add(
+                    Severity.WARNING,
+                    "setup-py-unparsable",
+                    "setup.py could not be parsed, so build problems cannot be checked",
+                    evidence=(f"setup.py:{exc.lineno}: syntax error",),
+                )
+                return findings
+
+    if env.runs_setup_py:
+        pkg_resources = _guarded_imports(imports, "pkg_resources")
+        if pkg_resources and env.setuptools is not None and env.setuptools >= Version("82"):
+            add(
+                Severity.ERROR,
+                "pkg-resources",
+                "setup.py imports pkg_resources, which setuptools 82 removed; "
+                f"a fresh build gets setuptools {env.setuptools}",
+                evidence=(_evidence(pkg_resources[0]),),
+                build_constraint="setuptools<82",
+            )
+
+        reported: set[str] = set()
+        for api in REMOVED_SETUPTOOLS_APIS:
+            if api.module is None or api.rule in reported:
+                continue
+            matches = _guarded_imports(imports, api.module)
+            if matches and env.setuptools is not None and env.setuptools >= api.removed_in:
+                reported.add(api.rule)
+                add(
+                    Severity.ERROR,
+                    api.rule,
+                    f"setup.py imports {api.name}, which setuptools "
+                    f"{api.removed_in} removed; a fresh build gets setuptools {env.setuptools}",
+                    evidence=(_evidence(matches[0]),),
+                    build_constraint="setuptools<" + _constraint_bound(api.removed_in),
+                )
+
+        use_2to3 = [
+            call for call in setup_calls if call.file == "setup.py" and "use_2to3" in call.keywords
+        ]
+        if use_2to3 and env.setuptools is not None and env.setuptools >= Version("58"):
+            add(
+                Severity.ERROR,
+                "setuptools-use-2to3",
+                "setup.py calls setup(use_2to3=...), which setuptools 58 removed; "
+                f"a fresh build gets setuptools {env.setuptools}",
+                evidence=(f"setup.py:{use_2to3[0].lineno}: setup(use_2to3=...)",),
+                build_constraint="setuptools<58",
+            )
+
+    if info.setup_py is not None:
+        numpy_distutils = _guarded_imports(imports, "numpy.distutils")
+        if numpy_distutils:
+            if python >= (3, 12):
+                add(
+                    Severity.ERROR,
+                    "numpy-distutils",
+                    "numpy.distutils does not exist on Python 3.12+",
+                    evidence=(_evidence(numpy_distutils[0]),),
+                )
+            else:
+                numpy_specs = _specifiers(env.requires, "numpy")
+                candidates = (
+                    [
+                        candidate
+                        for candidate in numpy_versions
+                        if all(specifier.contains(candidate) for specifier in numpy_specs)
+                    ]
+                    if numpy_specs
+                    else numpy_versions
+                )
+                numpy_version = _newest(candidates)
+                if numpy_version is not None and numpy_version >= Version("2"):
+                    add(
+                        Severity.ERROR,
+                        "numpy-distutils",
+                        "setup.py imports numpy.distutils, which numpy 2 removed; "
+                        f"a fresh build gets numpy {numpy_version}",
+                        evidence=(_evidence(numpy_distutils[0]),),
+                        build_constraint="numpy<2",
+                    )
+
+        distutils = _guarded_imports(imports, "distutils")
+        if distutils and python >= (3, 12) and env.setuptools is None:
+            add(
+                Severity.ERROR,
+                "distutils",
+                "setup.py imports distutils, which was removed in Python 3.12 "
+                "and setuptools is not in the build environment",
+                evidence=(_evidence(distutils[0]),),
+            )
+
+        provided = _provided_names(env.requires)
+        reported_modules: set[str] = set()
+        for item in imports:
+            if item.guarded or item.file != "setup.py":
+                continue
+            top = item.module.split(".")[0]
+            key = top.lower()
+            if key in reported_modules:
+                continue
+            if top in sys.stdlib_module_names or top in EXCLUDED_MODULES:
+                continue
+            if _is_local(top, info.files) or _provides(top, provided):
+                continue
+            reported_modules.add(key)
+            add(
+                Severity.ERROR if key in PROVIDED_BY else Severity.WARNING,
+                "missing-build-requires",
+                f"setup.py imports {top}, but the sdist doesn't list it in "
+                "build-system.requires, so an isolated build can't import it",
+                evidence=(_evidence(item),),
+            )
+
+    compiles = info.has_native_sources or any(
+        call.file == "setup.py" and "ext_modules" in call.keywords for call in setup_calls
+    )
+    if compiles:
+        add(
+            Severity.INFO,
+            "native-extension",
+            "compiles native code: needs a compiler and Python headers on the build machine",
+        )
+
+    findings.sort(key=lambda finding: (-finding.severity.rank, finding.rule))
+    return findings

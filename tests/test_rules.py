@@ -1,0 +1,244 @@
+"""Tests for the build rules."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+from packaging.version import Version
+
+from canibuild.model import Severity
+from canibuild.rules import analyze
+from canibuild.sdist import SdistInfo, inspect_sdist
+
+Builder = Callable[[dict[str, str]], tuple[bytes, str]]
+SETUPTOOLS = [Version("84.2.1"), Version("81.0.0")]
+
+
+def files(
+    setup_py: str,
+    *,
+    pyproject: str | None = None,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    result = {"demo-1.0/setup.py": setup_py}
+    if pyproject is not None:
+        result["demo-1.0/pyproject.toml"] = pyproject
+    for path, text in (extra or {}).items():
+        result[f"demo-1.0/{path}"] = text
+    return result
+
+
+def inspect(
+    build_sdist: Builder,
+    setup_py: str,
+    *,
+    pyproject: str | None = None,
+    extra: dict[str, str] | None = None,
+) -> SdistInfo:
+    data, filename = build_sdist(files(setup_py, pyproject=pyproject, extra=extra))
+    return inspect_sdist(data, filename)
+
+
+def findings(
+    build_sdist: Builder,
+    setup_py: str,
+    *,
+    pyproject: str | None = None,
+    extra: dict[str, str] | None = None,
+    python: tuple[int, int] = (3, 11),
+    setuptools_versions: Sequence[Version] = SETUPTOOLS,
+    numpy_versions: Sequence[Version] = (),
+) -> list:
+    return analyze(
+        inspect(build_sdist, setup_py, pyproject=pyproject, extra=extra),
+        package="demo",
+        version="1.0",
+        python=python,
+        setuptools_versions=setuptools_versions,
+        numpy_versions=numpy_versions,
+    )
+
+
+def by_rule(result: list, rule: str) -> list:
+    return [finding for finding in result if finding.rule == rule]
+
+
+def test_flatdict_pkg_resources_is_an_error(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import pkg_resources\nfrom setuptools import setup\nsetup()\n",
+    )
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    finding = matches[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.build_constraint == "setuptools<82"
+    assert finding.evidence == ("setup.py:1: import pkg_resources",)
+    assert finding.message == (
+        "setup.py imports pkg_resources, which setuptools 82 removed; "
+        "a fresh build gets setuptools 84.2.1"
+    )
+
+
+def test_pkg_resources_is_fine_when_the_build_caps_setuptools(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import pkg_resources\n",
+        pyproject='[build-system]\nrequires = ["setuptools<81"]\n'
+        'build-backend = "setuptools.build_meta"\n',
+        setuptools_versions=[Version("84.2.1"), Version("81.0.0"), Version("80.9.0")],
+    )
+
+    assert not by_rule(result, "pkg-resources")
+
+
+def test_guarded_pkg_resources_is_ignored(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "try:\n    import pkg_resources\nexcept ImportError:\n    pkg_resources = None\n",
+    )
+
+    assert not by_rule(result, "pkg-resources")
+
+
+def test_local_module_imports_are_followed(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import mypkg\nfrom setuptools import setup\nsetup()\n",
+        extra={"mypkg/__init__.py": "import pkg_resources\n"},
+    )
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].evidence == ("mypkg/__init__.py:1: import pkg_resources",)
+
+
+def test_non_setuptools_backend_has_no_setup_py_findings(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import pkg_resources\n",
+        pyproject='[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n',
+    )
+
+    assert result == []
+
+
+def test_numpy_distutils_on_python_312(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import numpy.distutils\n",
+        python=(3, 12),
+        numpy_versions=[Version("2.1.0"), Version("1.26.4")],
+    )
+
+    matches = by_rule(result, "numpy-distutils")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].build_constraint is None
+    assert matches[0].message == "numpy.distutils does not exist on Python 3.12+"
+
+
+def test_numpy_distutils_on_python_311_caps_numpy(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import numpy.distutils\n",
+        python=(3, 11),
+        numpy_versions=[Version("2.1.0"), Version("1.26.4")],
+    )
+
+    matches = by_rule(result, "numpy-distutils")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].build_constraint == "numpy<2"
+
+
+def test_distutils_on_python_312_without_setuptools(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import distutils\n",
+        pyproject='[build-system]\nrequires = ["flit_core>=3.2"]\n'
+        'build-backend = "flit_core.buildapi"\n',
+        python=(3, 12),
+    )
+
+    matches = by_rule(result, "distutils")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+
+
+def test_distutils_is_fine_with_setuptools(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "import distutils\n", python=(3, 12))
+
+    assert not by_rule(result, "distutils")
+
+
+def test_missing_numpy_build_requirement(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "import numpy\n")
+
+    matches = by_rule(result, "missing-build-requires")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].message == (
+        "setup.py imports numpy, but the sdist doesn't list it in "
+        "build-system.requires, so an isolated build can't import it"
+    )
+
+
+def test_oldest_supported_numpy_provides_numpy(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import numpy\n",
+        pyproject='[build-system]\nrequires = ["setuptools>=61", '
+        '"oldest-supported-numpy"]\nbuild-backend = "setuptools.build_meta"\n',
+    )
+
+    assert not by_rule(result, "missing-build-requires")
+
+
+def test_unknown_import_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "import some_unknown_package\n")
+
+    matches = by_rule(result, "missing-build-requires")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+
+
+def test_use_2to3_is_an_error(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup(use_2to3=True)\n",
+    )
+
+    matches = by_rule(result, "setuptools-use-2to3")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].build_constraint == "setuptools<58"
+
+
+def test_setuptools_test_command_is_an_error(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "from setuptools.command import test\n")
+
+    matches = by_rule(result, "setuptools-test-command")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].build_constraint == "setuptools<72"
+
+
+def test_native_extension_is_info(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup(ext_modules=[])\n",
+    )
+
+    matches = by_rule(result, "native-extension")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.INFO
+
+
+def test_unparsable_setup_py_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "def broken(\n")
+
+    assert len(result) == 1
+    assert result[0].rule == "setup-py-unparsable"
+    assert result[0].severity is Severity.WARNING
