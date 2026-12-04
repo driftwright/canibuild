@@ -70,6 +70,21 @@ class Fix:
 
 
 @dataclass(frozen=True)
+class Verification:
+    """The outcome of really building a flagged sdist.
+
+    ``status`` is "confirmed" (the build failed the way the finding says), "fails-differently"
+    (it failed, for another reason), "refuted" (it built), "timeout" or "skipped".
+    ``fix_builds`` is whether the build succeeds with the finding's build constraint
+    (None when that was not tried).
+    """
+
+    status: str
+    detail: str = ""
+    fix_builds: bool | None = None
+
+
+@dataclass(frozen=True)
 class Finding:
     """Something that will (or may) go wrong when installing one pin."""
 
@@ -82,6 +97,7 @@ class Finding:
     evidence: tuple[str, ...] = ()  # e.g. "setup.py:3: import pkg_resources"
     build_constraint: str | None = None  # e.g. "setuptools<82": pinning this in the build fixes it
     missing_requirement: str | None = None  # e.g. "numpy": adding this to the build fixes it
+    verification: Verification | None = None
 
 
 @dataclass
