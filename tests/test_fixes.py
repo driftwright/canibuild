@@ -1,0 +1,121 @@
+"""Tests for the fix snippets."""
+
+from __future__ import annotations
+
+from canibuild.fixes import fixes_for
+from canibuild.model import Finding, Severity
+
+
+def finding(**changes: object) -> Finding:
+    values: dict[str, object] = {
+        "package": "flatdict",
+        "version": "4.0.1",
+        "severity": Severity.ERROR,
+        "rule": "pkg-resources",
+        "message": "setup.py imports pkg_resources",
+        "build_constraint": "setuptools<82",
+    }
+    values.update(changes)
+    return Finding(**values)  # type: ignore[arg-type]
+
+
+def snippets(result: tuple, tool: str) -> list[str]:
+    return [fix.snippet for fix in result if fix.tool == tool]
+
+
+def test_uv_constraint_snippets() -> None:
+    result = fixes_for(finding(), upgrade_to=None, tools=["uv"])
+
+    assert [fix.summary for fix in result] == [
+        "Constrain setuptools in flatdict's build (pyproject.toml)",
+        "Or constrain it for every build (pyproject.toml)",
+    ]
+    assert snippets(result, "uv") == [
+        '[tool.uv.extra-build-dependencies]\nflatdict = ["setuptools<82"]',
+        '[tool.uv]\nbuild-constraint-dependencies = ["setuptools<82"]',
+    ]
+
+
+def test_uv_pip_constraint_snippet() -> None:
+    result = fixes_for(finding(), upgrade_to=None, tools=["uv pip"])
+
+    assert result[0].summary == "Pass a build constraints file"
+    assert result[0].snippet == (
+        "echo 'setuptools<82' > build-constraints.txt\n"
+        "uv pip install -b build-constraints.txt -r requirements.txt"
+    )
+
+
+def test_pip_constraint_snippets() -> None:
+    result = fixes_for(finding(), upgrade_to=None, tools=["pip"])
+
+    assert [fix.summary for fix in result] == [
+        "Pass a build constraints file (pip 25.3+)",
+        "pip older than 25.3: use PIP_CONSTRAINT (ignored for builds since pip 26.2)",
+    ]
+    assert snippets(result, "pip") == [
+        "echo 'setuptools<82' > build-constraints.txt\n"
+        "pip install --build-constraint build-constraints.txt -r requirements.txt",
+        "echo 'setuptools<82' > build-constraints.txt\n"
+        "PIP_CONSTRAINT=build-constraints.txt pip install -r requirements.txt",
+    ]
+
+
+def test_poetry_constraint_snippet() -> None:
+    result = fixes_for(finding(), upgrade_to=None, tools=["poetry"])
+
+    assert result[0].summary == (
+        "Constrain setuptools in flatdict's build (Poetry 2.3+, pyproject.toml), then poetry lock"
+    )
+    assert result[0].snippet == (
+        '[tool.poetry.build-constraints]\nflatdict = { setuptools = "<82" }'
+    )
+
+
+def test_upgrade_fix_comes_first_and_deduplicates_lines() -> None:
+    result = fixes_for(
+        finding(rule="no-installable-file", build_constraint=None),
+        upgrade_to="4.1.0",
+        tools=["uv", "pip", "uv pip", "poetry"],
+    )
+
+    assert result[0].tool == "any"
+    assert result[0].summary == (
+        "Upgrade flatdict to 4.1.0, the first newer release with a wheel for this target"
+    )
+    assert result[0].snippet.splitlines() == [
+        "uv lock --upgrade-package 'flatdict>=4.1.0'",
+        "flatdict>=4.1.0  # in requirements",
+        "poetry add 'flatdict>=4.1.0'",
+    ]
+
+
+def test_missing_requirement_fixes() -> None:
+    missing = finding(
+        rule="missing-build-requires",
+        build_constraint=None,
+        missing_requirement="numpy",
+    )
+
+    uv = fixes_for(missing, upgrade_to=None, tools=["uv"])
+    assert uv[0].summary == "Add numpy to flatdict's build (pyproject.toml)"
+    assert uv[0].snippet == ('[tool.uv.extra-build-dependencies]\nflatdict = ["numpy"]')
+
+    pip = fixes_for(missing, upgrade_to=None, tools=["pip"])
+    assert pip[0].snippet == (
+        "pip install numpy && pip install --no-build-isolation flatdict==4.0.1"
+    )
+
+    uv_pip = fixes_for(missing, upgrade_to=None, tools=["uv pip"])
+    assert uv_pip[0].snippet == (
+        "uv pip install numpy && uv pip install --no-build-isolation flatdict==4.0.1"
+    )
+
+    poetry = fixes_for(missing, upgrade_to=None, tools=["poetry"])
+    assert poetry == ()
+
+
+def test_fixes_are_limited_to_the_requested_tools() -> None:
+    result = fixes_for(finding(), upgrade_to=None, tools=["poetry"])
+
+    assert {fix.tool for fix in result} == {"poetry"}
