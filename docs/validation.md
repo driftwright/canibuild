@@ -1,0 +1,78 @@
+# Validation on real lockfiles
+
+Run on 2026-12-05 with canibuild 0.1.0. For each lockfile, canibuild was run with
+`--platform linux-x86_64` and the Python shown. Separately, every package the lockfile
+would build from source was installed on its own with
+`uv pip install --no-deps --no-cache` (uv 0.13.10, which builds in an isolated
+environment with the newest setuptools, 84.2.1) to record whether the build really fails.
+
+## Lockfiles
+
+| Lockfile | Repository and commit | Python |
+| --- | --- | --- |
+| `uv.lock` | [geosp/mcp-bible](https://github.com/geosp/mcp-bible) `904dc66` (before its flatdict fix) | 3.12 |
+| `uv.lock` | [vndee/local-talking-llm](https://github.com/vndee/local-talking-llm) `0f538c0` | 3.12 |
+| `uv.lock` | [kyutai-labs/moshi-finetune](https://github.com/kyutai-labs/moshi-finetune) `2acc879` | 3.12 |
+| `uv.lock` | [podly-pure-podcasts/podly_pure_podcasts](https://github.com/podly-pure-podcasts/podly_pure_podcasts) `718514a` | 3.11 |
+| `uv.lock` | [okta/okta-mcp-server](https://github.com/okta/okta-mcp-server) `5acdcde` | 3.13 |
+| `requirements.txt` | [wenet-e2e/wenet](https://github.com/wenet-e2e/wenet) `be6ad97` | 3.12 |
+| `requirements.txt` | [shashikg/WhisperS2T](https://github.com/shashikg/WhisperS2T) `078cdb6` | 3.12 |
+| `RAG/src/chain_server/requirements.txt` | [NVIDIA/GenerativeAIExamples](https://github.com/NVIDIA/GenerativeAIExamples) `203b0de` | 3.12 |
+| `hail/python/pinned-requirements.txt` | [hail-is/hail](https://github.com/hail-is/hail) `64e1993` | 3.12 |
+| `requirements.txt` | [broadinstitute/gnomad-browser](https://github.com/broadinstitute/gnomad-browser) `8990f19` | 3.12 |
+| `requirements.txt` | [ajwdewit/pcse_notebooks](https://github.com/ajwdewit/pcse_notebooks) `da1a1bd` (before its salib fix) | 3.12 |
+| `requirements.txt` | [Ma-Zhuang/OmniNWM](https://github.com/Ma-Zhuang/OmniNWM) `8e2333e` | 3.11 |
+| `requirements.txt` | [jhj0517/Whisper-WebUI](https://github.com/jhj0517/Whisper-WebUI) `c3bb3b1` (before its pkg_resources fix) | 3.12 |
+
+## Results
+
+Every package any of these lockfiles would build from source:
+
+| Lockfile | Package | Real build | canibuild |
+| --- | --- | --- | --- |
+| mcp-bible | flatdict 4.0.1 | fails: `No module named 'pkg_resources'` | error `pkg-resources` |
+| local-talking-llm | openai-whisper 20240930 | fails: `pkg_resources` | error `pkg-resources` |
+| local-talking-llm | antlr4-python3-runtime 4.9.3 | builds | builds from source |
+| local-talking-llm | s3tokenizer 0.1.7 | builds | builds from source |
+| moshi-finetune | openai-whisper 20240930 | fails: `pkg_resources` | error `pkg-resources` |
+| moshi-finetune | fire 0.7.0 | builds | builds from source |
+| podly | cd 1.1.0 | builds | builds from source |
+| podly | flask-apscheduler 1.13.1 | builds | builds from source |
+| podly | openai-whisper 20250625 | builds | builds from source |
+| podly | pyrss2gen 1.1 | builds | builds from source |
+| podly | sgmllib3k 1.0.0 | builds | builds from source |
+| wenet | openai-whisper 20231117 | fails: `pkg_resources` | error `pkg-resources` |
+| wenet | deepspeed 0.20.2 | builds | builds from source (native code) |
+| wenet | langid 1.1.6 | builds | builds from source |
+| wenet | textgrid 1.6.1 | builds | builds from source |
+| WhisperS2T | openai-whisper 20231117 | fails: `pkg_resources` | error `pkg-resources` |
+| NVIDIA chain_server | flatdict 4.0.1 | fails: `pkg_resources` | error `pkg-resources` |
+| NVIDIA chain_server | faiss-cpu 1.7.4 | no wheel for cp312 and no sdist | error `no-installable-file` |
+| hail | pyspark 4.1.2 | builds | builds from source |
+| gnomad-browser | pyspark 3.3.4 | builds | builds from source |
+| pcse_notebooks | salib 1.3.12 | fails: `pkg_resources` | error `pkg-resources` |
+| pcse_notebooks | traitlets-pcse 5.0.0.dev | builds | builds from source |
+| OmniNWM | mmcv 2.2.0 | fails: `pkg_resources` | error `pkg-resources` |
+| OmniNWM | flash-attn 2.8.3.post2 (unpinned) | fails: `No module named 'torch'` | error `missing-build-requires` (torch) |
+| OmniNWM | colossalai 0.5.0 (unpinned) | builds | builds from source (native code) |
+| OmniNWM | pandarallel 1.6.5 (unpinned) | builds | builds from source |
+
+okta-mcp-server builds nothing from source. Whisper-WebUI's failing dependency is a git
+URL, which canibuild doesn't check (it lists it as not checked). WhisperS2T also pins
+`torch==2.1.2+cu121` from the PyTorch index, which is listed as not checked.
+
+Totals: 26 source builds, 10 real failures, 10 reported with the right cause, 0 false
+reports among the 16 clean builds.
+
+## The fixes
+
+Each distinct `pkg_resources` failure was built again with a build constraints file
+containing `setuptools<82` (`uv pip install --no-deps -b build-constraints.txt`):
+flatdict 4.0.1, openai-whisper 20231117 and 20240930, salib 1.3.12 and mmcv 2.2.0 all
+build. jproperties 2.1.2 built from source (`--no-binary jproperties`) fails because its
+`setup_requires` pins setuptools-scm 3.x, which imports `pkg_resources`; canibuild
+reports `build-tool-needs-pkg-resources`, and the same constraint fixes the build.
+
+The upgrade suggestions were checked too: `uv lock --upgrade-package 'flatdict>=4.1.0'`
+on mcp-bible moves flatdict to 4.1.0, which has a wheel, and openai-whisper 20250625
+(suggested for 20231117) builds.
