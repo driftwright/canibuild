@@ -1,0 +1,8 @@
+- id: canibuild
+  name: canibuild
+  description: Check lockfiles for dependencies that will fail to build from source
+  entry: canibuild
+  language: python
+  files: (^|/)(uv\.lock|pylock(\.[^/]+)?\.toml|requirements[^/]*\.txt)$
+  pass_filenames: true
+  require_serial: true

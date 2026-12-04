@@ -1,0 +1,8 @@
+[project]
+name = "clean-example"
+version = "0"
+requires-python = ">=3.12"
+dependencies = ["requests==2.32.3", "PyYAML==6.0.2"]
+
+[tool.uv]
+package = false
