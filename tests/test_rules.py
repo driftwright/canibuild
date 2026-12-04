@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from packaging.version import Version
 
 from canibuild.model import Severity
-from canibuild.rules import analyze
+from canibuild.rules import BUILD_TOOLS_NEEDING_PKG_RESOURCES, analyze, build_env
 from canibuild.sdist import SdistInfo, inspect_sdist
 
 Builder = Callable[[dict[str, str]], tuple[bytes, str]]
@@ -48,6 +48,7 @@ def findings(
     python: tuple[int, int] = (3, 11),
     setuptools_versions: Sequence[Version] = SETUPTOOLS,
     numpy_versions: Sequence[Version] = (),
+    tool_versions: dict[str, Sequence[Version]] | None = None,
 ) -> list:
     return analyze(
         inspect(build_sdist, setup_py, pyproject=pyproject, extra=extra),
@@ -56,6 +57,7 @@ def findings(
         python=python,
         setuptools_versions=setuptools_versions,
         numpy_versions=numpy_versions,
+        tool_versions=tool_versions,
     )
 
 
@@ -350,3 +352,118 @@ def test_unknown_import_sets_top_level_name(build_sdist: Builder) -> None:
     assert (
         by_rule(result, "missing-build-requires")[0].missing_requirement == "some_unknown_package"
     )
+
+
+JPROPERTIES_SETUP = (
+    "from setuptools import setup\n"
+    'setup(name="jproperties", use_scm_version=True, '
+    'setup_requires=["setuptools_scm ~= 3.3"])\n'
+)
+SCM_VERSIONS = [Version("8.1.0"), Version("3.5.0"), Version("3.3.3")]
+
+
+def test_old_setuptools_scm_in_setup_requires(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        JPROPERTIES_SETUP,
+        tool_versions={"setuptools-scm": SCM_VERSIONS},
+    )
+
+    matches = by_rule(result, "build-tool-needs-pkg-resources")
+    assert len(matches) == 1
+    finding = matches[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.build_constraint == "setuptools<82"
+    assert finding.evidence == ('setup.py:2: setup_requires=["setuptools_scm ~= 3.3"]',)
+    assert finding.message == (
+        "setup_requires pins setuptools-scm ~=3.3, and setuptools-scm 3.5.0 "
+        "imports pkg_resources, which setuptools 82 removed"
+    )
+
+
+def test_new_setuptools_scm_is_fine(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        'from setuptools import setup\nsetup(setup_requires=["setuptools_scm>=7"])\n',
+        tool_versions={"setuptools-scm": SCM_VERSIONS},
+    )
+
+    assert not by_rule(result, "build-tool-needs-pkg-resources")
+
+
+def test_setup_requires_evidence_uses_the_string_line(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\n"
+        "\n"
+        "setup(\n"
+        '    name="demo",\n'
+        "    setup_requires=[\n"
+        '        "setuptools_scm ~= 3.3"\n'
+        "    ],\n"
+        ")\n",
+        tool_versions={"setuptools-scm": SCM_VERSIONS},
+    )
+
+    matches = by_rule(result, "build-tool-needs-pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].evidence == ('setup.py:6: setup_requires=["setuptools_scm ~= 3.3"]',)
+
+
+def test_build_tool_without_versions_is_skipped(build_sdist: Builder) -> None:
+    result = findings(build_sdist, JPROPERTIES_SETUP)
+
+    assert not by_rule(result, "build-tool-needs-pkg-resources")
+
+
+def test_pbr_in_setup_cfg_needs_pkg_resources(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup()\n",
+        extra={"setup.cfg": "[options]\nsetup_requires =\n    pbr ~= 5.11\n"},
+        tool_versions={"pbr": [Version("7.0.0"), Version("5.11.1")]},
+    )
+
+    matches = by_rule(result, "build-tool-needs-pkg-resources")
+    assert len(matches) == 1
+    finding = matches[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.evidence == ("setup.cfg: setup_requires = pbr ~= 5.11",)
+    assert finding.message == (
+        "setup_requires pins pbr ~=5.11, and pbr 5.11.1 imports pkg_resources, "
+        "which setuptools 82 removed"
+    )
+
+
+def test_build_system_requires_source_is_named(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup()\n",
+        pyproject='[build-system]\nrequires = ["setuptools>=61", '
+        '"setuptools-scm ~= 3.3"]\nbuild-backend = "setuptools.build_meta"\n',
+        tool_versions={"setuptools-scm": SCM_VERSIONS},
+    )
+
+    matches = by_rule(result, "build-tool-needs-pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].message.startswith("build-system.requires pins setuptools-scm ~=3.3")
+    assert matches[0].evidence == (
+        'pyproject.toml: requires = ["setuptools>=61", "setuptools-scm ~= 3.3"]',
+    )
+
+
+def test_build_tools_export_lists_fixed_versions() -> None:
+    assert BUILD_TOOLS_NEEDING_PKG_RESOURCES["setuptools-scm"] == Version("6.3.0")
+    assert BUILD_TOOLS_NEEDING_PKG_RESOURCES["pbr"] == Version("7.0.0")
+
+
+def test_build_env_accepts_a_python_tuple(build_sdist: Builder) -> None:
+    info = inspect(
+        build_sdist,
+        "from setuptools import setup\nsetup()\n",
+        pyproject="[build-system]\nrequires = [\"setuptools>=61; python_version >= '3.12'\"]\n"
+        'build-backend = "setuptools.build_meta"\n',
+    )
+
+    assert build_env(info, SETUPTOOLS, python=(3, 11)).setuptools is None
+    assert build_env(info, SETUPTOOLS, python=(3, 12)).setuptools == Version("84.2.1")

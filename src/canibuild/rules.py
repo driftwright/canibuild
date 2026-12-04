@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import configparser
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,6 +51,11 @@ PROVIDED_BY: dict[str, set[str]] = {
     "jinja2": {"jinja2"},
 }
 
+# First version of each tool that works without importing pkg_resources.
+BUILD_TOOLS_NEEDING_PKG_RESOURCES = {
+    "setuptools-scm": Version("6.3.0"),
+    "pbr": Version("7.0.0"),
+}
 DEFERRED_SUFFIX = " (inside a function; fails if that code runs during the build)"
 
 
@@ -125,6 +132,14 @@ class _SetupCall:
     keywords: frozenset[str]
 
 
+@dataclass(frozen=True)
+class _SetupRequires:
+    file: str
+    lineno: int
+    values: tuple[str, ...]
+    display: str
+
+
 def _parse_requirement(text: str) -> Requirement | None:
     try:
         return Requirement(text)
@@ -183,6 +198,15 @@ def _selected_version(
     return _newest(candidates)
 
 
+def _version_for(requirement: Requirement, versions: Sequence[Version]) -> Version | None:
+    candidates = [
+        version
+        for version in versions
+        if not version.is_prerelease and requirement.specifier.contains(version)
+    ]
+    return _newest(candidates)
+
+
 def _build_env(
     info: SdistInfo, setuptools_versions: Sequence[Version], python: tuple[int, int]
 ) -> BuildEnv:
@@ -200,10 +224,16 @@ def _build_env(
     )
 
 
-def build_env(info: SdistInfo, setuptools_versions: Sequence[Version]) -> BuildEnv:
+def build_env(
+    info: SdistInfo,
+    setuptools_versions: Sequence[Version],
+    python: tuple[int, int] | None = None,
+) -> BuildEnv:
     """Return the build environment a fresh isolated build would create."""
 
-    return _build_env(info, setuptools_versions, (sys.version_info[0], sys.version_info[1]))
+    if python is None:
+        python = (sys.version_info[0], sys.version_info[1])
+    return _build_env(info, setuptools_versions, python)
 
 
 def _handler_catches_import(handler: ast.ExceptHandler) -> bool:
@@ -232,13 +262,48 @@ def _call_name(node: ast.expr) -> str | None:
     return None
 
 
+def _string_sequence(node: ast.expr) -> tuple[str, ...] | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return (node.value,)
+    if isinstance(node, (ast.List, ast.Tuple)):
+        values: list[str] = []
+        for element in node.elts:
+            if not (isinstance(element, ast.Constant) and isinstance(element.value, str)):
+                return None
+            values.append(element.value)
+        return tuple(values)
+    return None
+
+
+def _string_sequence_display(text: str, node: ast.expr, values: tuple[str, ...]) -> str:
+    segment = ast.get_source_segment(text, node)
+    if segment is not None and "\n" not in segment:
+        return " ".join(segment.split())
+    if isinstance(node, (ast.List, ast.Tuple)):
+        opening, closing = ("[", "]") if isinstance(node, ast.List) else ("(", ")")
+        parts = [ast.get_source_segment(text, element) for element in node.elts]
+        if all(part is not None for part in parts):
+            return opening + ", ".join(part for part in parts if part is not None) + closing
+    if segment is not None:
+        return " ".join(segment.split())
+    return repr(list(values))
+
+
+def _string_sequence_lineno(node: ast.expr, fallback: int) -> int:
+    if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+        return node.elts[0].lineno
+    return getattr(node, "lineno", fallback)
+
+
 class _Collector(ast.NodeVisitor):
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, text: str = "") -> None:
         self.filename = filename
+        self.text = text
         self.guarded = 0
         self.deferred = 0
         self.imports: list[_Import] = []
         self.setup_calls: list[_SetupCall] = []
+        self.setup_requires: list[_SetupRequires] = []
 
     def _add(self, module: str, lineno: int, display: str) -> None:
         if not module:
@@ -321,6 +386,24 @@ class _Collector(ast.NodeVisitor):
             self.setup_calls.append(
                 _SetupCall(file=self.filename, lineno=node.lineno, keywords=keywords)
             )
+            for keyword in node.keywords:
+                if keyword.arg != "setup_requires":
+                    continue
+                values = _string_sequence(keyword.value)
+                if values is None:
+                    continue
+                display = "setup_requires=" + _string_sequence_display(
+                    self.text, keyword.value, values
+                )
+                lineno = _string_sequence_lineno(keyword.value, node.lineno)
+                self.setup_requires.append(
+                    _SetupRequires(
+                        file=self.filename,
+                        lineno=lineno,
+                        values=values,
+                        display=display,
+                    )
+                )
         self.generic_visit(node)
 
     def _visit_try(self, node: ast.Try) -> None:
@@ -375,6 +458,7 @@ def _scan_file(
     seen: set[str],
     imports: list[_Import],
     setup_calls: list[_SetupCall],
+    setup_requires: list[_SetupRequires],
 ) -> None:
     try:
         tree = ast.parse(text, filename=filename)
@@ -382,10 +466,11 @@ def _scan_file(
         if filename == "setup.py":
             raise
         return
-    collector = _Collector(filename)
+    collector = _Collector(filename, text)
     collector.visit(tree)
     imports.extend(collector.imports)
     setup_calls.extend(collector.setup_calls)
+    setup_requires.extend(collector.setup_requires)
     if depth >= 3:
         return
     for item in collector.imports:
@@ -401,6 +486,7 @@ def _scan_file(
             seen,
             imports,
             setup_calls,
+            setup_requires,
         )
 
 
@@ -459,6 +545,28 @@ def _removed_api_groups() -> list[tuple[str, list[RemovedApi]]]:
     return [(rule, grouped[rule]) for rule in order]
 
 
+def _setup_cfg_requires(text: str) -> tuple[tuple[str, ...], str] | None:
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    if not parser.has_option("options", "setup_requires"):
+        return None
+    value = parser.get("options", "setup_requires")
+    items = tuple(item.strip() for item in re.split(r"[;\n]", value) if item.strip())
+    if not items:
+        return None
+    display = "setup.cfg: setup_requires = " + " ".join(value.split())
+    return items, display
+
+
+def _build_requires_evidence(info: SdistInfo) -> str:
+    raw = info.build_requires if info.build_requires is not None else LEGACY_REQUIRES
+    joined = ", ".join(f'"{item}"' for item in raw)
+    return f"pyproject.toml: requires = [{joined}]"
+
+
 def analyze(
     info: SdistInfo,
     *,
@@ -467,6 +575,7 @@ def analyze(
     python: tuple[int, int],
     setuptools_versions: Sequence[Version],
     numpy_versions: Sequence[Version] = (),
+    tool_versions: Mapping[str, Sequence[Version]] | None = None,
 ) -> list[Finding]:
     """Check one sdist and return findings ordered by severity then rule id."""
 
@@ -474,6 +583,7 @@ def analyze(
     findings: list[Finding] = []
     imports: list[_Import] = []
     setup_calls: list[_SetupCall] = []
+    setup_requires: list[_SetupRequires] = []
 
     def add(
         severity: Severity,
@@ -507,6 +617,7 @@ def analyze(
                 {"setup.py"},
                 imports,
                 setup_calls,
+                setup_requires,
             )
         except SyntaxError as exc:
             if env.runs_setup_py:
@@ -660,6 +771,53 @@ def analyze(
                 evidence=(_evidence(item),),
                 missing_requirement=missing,
             )
+
+    if env.setuptools is not None and env.setuptools >= Version("82"):
+        reported_tools: set[str] = set()
+
+        def check_tool(text: str, source: str, evidence: str) -> None:
+            requirement = _parse_requirement(text)
+            if requirement is None:
+                return
+            tool = str(canonicalize_name(requirement.name))
+            fixed = BUILD_TOOLS_NEEDING_PKG_RESOURCES.get(tool)
+            if fixed is None or tool in reported_tools:
+                return
+            versions = (tool_versions or {}).get(tool)
+            if versions is None:
+                return
+            version = _version_for(requirement, versions)
+            if version is None or version >= fixed:
+                return
+            reported_tools.add(tool)
+            add(
+                Severity.ERROR,
+                "build-tool-needs-pkg-resources",
+                f"{source} pins {tool} {requirement.specifier}, and "
+                f"{tool} {version} imports pkg_resources, which setuptools 82 removed",
+                evidence=(evidence,),
+                build_constraint="setuptools<82",
+            )
+
+        for text in env.requires:
+            check_tool(text, "build-system.requires", _build_requires_evidence(info))
+
+        setup_backend = env.backend.startswith("setuptools")
+        if setup_backend:
+            for entry in setup_requires:
+                for text in entry.values:
+                    check_tool(
+                        text,
+                        "setup_requires",
+                        f"{entry.file}:{entry.lineno}: {entry.display}",
+                    )
+            setup_cfg = info.files.get("setup.cfg")
+            if setup_cfg is not None:
+                parsed = _setup_cfg_requires(setup_cfg)
+                if parsed is not None:
+                    items, display = parsed
+                    for text in items:
+                        check_tool(text, "setup_requires", display)
 
     compiles = info.has_native_sources or any(
         call.file == "setup.py" and "ext_modules" in call.keywords for call in setup_calls
