@@ -1,0 +1,60 @@
+name: canibuild
+description: Check lockfiles for dependencies that will fail to build from source
+author: driftwright
+branding:
+  icon: package
+  color: orange
+
+inputs:
+  lockfiles:
+    description: >-
+      Lockfiles to check, separated by spaces or newlines. When empty, checks every uv.lock,
+      pylock*.toml and requirements*.txt in working-directory (not recursive).
+    default: ""
+  working-directory:
+    description: Directory the lockfile paths are relative to.
+    default: "."
+  python:
+    description: Target Python version (X.Y). Defaults to the oldest version the lockfile allows.
+    default: ""
+  platform:
+    description: Target platform, e.g. linux-x86_64, macos-arm64, windows-amd64. Defaults to the runner.
+    default: ""
+  fail-on:
+    description: "Fail the step on: error, warning or never."
+    default: error
+  tool:
+    description: "Tools to write fixes for, separated by spaces: uv, uv-pip, pip, poetry or all."
+    default: ""
+  verify:
+    description: Build each flagged sdist in a throwaway environment to confirm the prediction.
+    default: "false"
+  version:
+    description: >-
+      canibuild version to run, e.g. 0.2.0. Empty runs the code of the action ref you pinned.
+    default: ""
+
+outputs:
+  report:
+    description: Path of the JSON report (one object per lockfile, in an array).
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v10.4.2
+      with:
+        enable-cache: false
+    - id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CANIBUILD_LOCKFILES: ${{ inputs.lockfiles }}
+        CANIBUILD_PYTHON: ${{ inputs.python }}
+        CANIBUILD_PLATFORM: ${{ inputs.platform }}
+        CANIBUILD_FAIL_ON: ${{ inputs.fail-on }}
+        CANIBUILD_TOOL: ${{ inputs.tool }}
+        CANIBUILD_VERIFY: ${{ inputs.verify }}
+        CANIBUILD_VERSION: ${{ inputs.version }}
+        CANIBUILD_ACTION_PATH: ${{ github.action_path }}
+      run: "$CANIBUILD_ACTION_PATH/action/run.sh"
