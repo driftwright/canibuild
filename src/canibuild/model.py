@@ -81,6 +81,7 @@ class Finding:
     fixes: tuple[Fix, ...] = ()
     evidence: tuple[str, ...] = ()  # e.g. "setup.py:3: import pkg_resources"
     build_constraint: str | None = None  # e.g. "setuptools<82": pinning this in the build fixes it
+    missing_requirement: str | None = None  # e.g. "numpy": adding this to the build fixes it
 
 
 @dataclass
