@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from . import __version__
 from .model import Finding, Report, Severity
@@ -38,6 +39,9 @@ def _table(findings: list[Finding]) -> list[str]:
     return [format_row(_HEADER)] + [format_row(row) for row in rows]
 
 
+_LOCATION = re.compile(r"^[\w./-]+(?::\d+)?: ")
+
+
 def render_text(report: Report, *, verbose: bool = False) -> str:
     """Render the human-readable report."""
 
@@ -62,17 +66,27 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
         lines.append("")
         lines.append(f"{_label(finding)}: {finding.message}")
         for evidence in finding.evidence:
-            lines.append(f"  at {evidence}")
+            prefix = "at" if _LOCATION.match(evidence) else "note:"
+            lines.append(f"  {prefix} {evidence}")
         for fix in finding.fixes:
             lines.append(f"  fix ({fix.tool}): {fix.summary}")
             for snippet_line in fix.snippet.splitlines():
                 lines.append(f"      {snippet_line}")
 
     if infos and not verbose:
-        lines.append(
-            "Builds from source with no known problem: "
-            + ", ".join(_label(finding) for finding in infos)
-        )
+        failing = {(f.package, f.version) for f in problems}
+        native = {(f.package, f.version) for f in infos if f.rule == "native-extension"}
+        clean: list[str] = []
+        for finding in infos:
+            key = (finding.package, finding.version)
+            if key in failing:
+                continue
+            label = _label(finding) + (" (compiles native code)" if key in native else "")
+            if label not in clean:
+                clean.append(label)
+        if clean:
+            lines.append("")
+            lines.append("Builds from source with no known problem: " + ", ".join(clean))
 
     if report.skipped:
         if verbose:
