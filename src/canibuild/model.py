@@ -45,6 +45,7 @@ class Pin:
     name: str
     version: str | None
     source: str = "registry"
+    specifier: str | None = None  # for unpinned requirements, e.g. ">=2,<3"
     wheels: tuple[Artifact, ...] | None = None
     sdist: Artifact | None = None
     marker: str | None = None
@@ -79,6 +80,7 @@ class Finding:
     message: str
     fixes: tuple[Fix, ...] = ()
     evidence: tuple[str, ...] = ()  # e.g. "setup.py:3: import pkg_resources"
+    build_constraint: str | None = None  # e.g. "setuptools<82": pinning this in the build fixes it
 
 
 @dataclass
