@@ -507,6 +507,25 @@ def _constraint_bound(version: Version) -> str:
     return ".".join(str(part) for part in release)
 
 
+# setuptools 71+ puts its vendored copies on sys.path once it is imported, and the
+# build backend imports it before setup.py runs, so these resolve in any setuptools build.
+SETUPTOOLS_VENDORED = frozenset(
+    {
+        "autocommand",
+        "backports",
+        "importlib_metadata",
+        "jaraco",
+        "more_itertools",
+        "packaging",
+        "platformdirs",
+        "tomli",
+        "wheel",
+        "zipp",
+    }
+)
+SETUPTOOLS_VENDORS_FROM = Version("71.0.0")
+
+
 def _provides(module: str, provided: set[str]) -> bool:
     if str(canonicalize_name(module)) in provided:
         return True
@@ -757,6 +776,12 @@ def analyze(
             if top in sys.stdlib_module_names or top in EXCLUDED_MODULES:
                 continue
             if _is_local(top, info.files) or _provides(top, provided):
+                continue
+            if (
+                top in SETUPTOOLS_VENDORED
+                and env.setuptools is not None
+                and env.setuptools >= SETUPTOOLS_VENDORS_FROM
+            ):
                 continue
             reported_modules.add(key)
             if key in PROVIDED_BY:

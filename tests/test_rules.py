@@ -467,3 +467,30 @@ def test_build_env_accepts_a_python_tuple(build_sdist: Builder) -> None:
 
     assert build_env(info, SETUPTOOLS, python=(3, 11)).setuptools is None
     assert build_env(info, SETUPTOOLS, python=(3, 12)).setuptools == Version("84.2.1")
+
+
+def test_modules_setuptools_vendors_are_not_missing(build_sdist: Builder) -> None:
+    # flash-attn 2.8.3 imports packaging and wheel before torch; only torch fails in a real build.
+    setup_py = (
+        "from setuptools import setup\n"
+        "from packaging.version import parse\n"
+        "from wheel.bdist_wheel import bdist_wheel\n"
+        "import torch\n"
+        "setup(name='demo')\n"
+    )
+    result = by_rule(findings(build_sdist, setup_py), "missing-build-requires")
+    assert [finding.missing_requirement for finding in result] == ["torch"]
+
+
+def test_vendored_modules_count_as_missing_with_old_setuptools(build_sdist: Builder) -> None:
+    setup_py = "from setuptools import setup\nimport packaging\nsetup(name='demo')\n"
+    pyproject = '[build-system]\nrequires = ["setuptools<70"]\n'
+    result = findings(
+        build_sdist,
+        setup_py,
+        pyproject=pyproject,
+        setuptools_versions=[Version("69.5.1")],
+    )
+    assert [f.missing_requirement for f in by_rule(result, "missing-build-requires")] == [
+        "packaging"
+    ]
