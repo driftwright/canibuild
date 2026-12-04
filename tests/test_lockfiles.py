@@ -1,0 +1,254 @@
+"""Tests for uv, pylock and requirements lockfile readers."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from canibuild.lockfiles import LockfileError, detect_format, load
+from canibuild.model import Artifact
+from canibuild.target import Target
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _by_name(pins):
+    return {pin.name: pin for pin in pins}
+
+
+def _linux_env():
+    return Target.parse(python="3.13", platform="linux-x86_64").marker_env()
+
+
+def _windows_env():
+    return Target.parse(python="3.13", platform="windows-amd64").marker_env()
+
+
+def test_detect_format() -> None:
+    assert detect_format(Path("uv.lock")) == "uv.lock"
+    assert detect_format(Path("pylock.toml")) == "pylock"
+    assert detect_format(Path("pylock.ci.toml")) == "pylock"
+    assert detect_format(Path("requirements.txt")) == "requirements"
+    assert detect_format(Path("requirements-dev.txt")) == "requirements"
+
+
+def test_uv_parses_pins_and_artifacts() -> None:
+    pins = load(FIXTURES / "uv.lock")
+    by_name = _by_name(pins)
+
+    assert len(pins) == 10
+    assert by_name["demo"].source == "virtual"
+    assert by_name["demo"].wheels is None
+    assert by_name["demo"].sdist is None
+
+    alpha = by_name["alpha"]
+    assert alpha.version == "2.0.0"
+    assert alpha.source == "registry"
+    assert alpha.wheels == (
+        Artifact(
+            filename="alpha-2.0.0-py3-none-any.whl",
+            url="https://files.example/packages/alpha-2.0.0-py3-none-any.whl",
+        ),
+    )
+    assert alpha.sdist == Artifact(
+        filename="alpha-2.0.0.tar.gz",
+        url="https://files.example/packages/alpha-2.0.0.tar.gz",
+    )
+
+    sdist_only = by_name["sdist-only"]
+    assert sdist_only.wheels == ()
+    assert sdist_only.sdist is not None
+    assert sdist_only.sdist.filename == "sdist_only-1.2.3.tar.gz"
+
+    devpkg = by_name["devpkg"]
+    assert devpkg.wheels == ()
+    assert devpkg.sdist is None
+
+    extrapkg = by_name["extrapkg"]
+    assert extrapkg.sdist is not None
+    assert extrapkg.sdist.filename == "extrapkg-4.0.0.tar.gz"
+    assert extrapkg.sdist.url is None
+
+    gitpkg = by_name["gitpkg"]
+    assert gitpkg.source == "git"
+    assert gitpkg.wheels is None
+    assert gitpkg.sdist is None
+
+    assert all(str(pin.lockfile) == str(FIXTURES / "uv.lock") for pin in pins)
+
+
+def test_uv_prunes_by_marker_and_keeps_dev_and_extra_dependencies() -> None:
+    linux_pins = load(FIXTURES / "uv.lock", _linux_env())
+    linux_names = {pin.name for pin in linux_pins}
+
+    assert "winonly" not in linux_names
+    assert "orphan" not in linux_names
+    assert {"devpkg", "extrapkg", "gitpkg", "alpha"} <= linux_names
+    assert [pin.version for pin in linux_pins if pin.name == "dual"] == ["1.0.0"]
+
+    windows_names = {pin.name for pin in load(FIXTURES / "uv.lock", _windows_env())}
+    assert "winonly" in windows_names
+    assert "devpkg" in windows_names
+    assert "extrapkg" in windows_names
+
+
+def test_uv_without_roots_returns_everything(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\n[[package]]\nname = "only"\nversion = "1.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+    )
+
+    pins = load(lock, _linux_env())
+
+    assert [pin.name for pin in pins] == ["only"]
+
+
+def test_uv_bad_toml_raises(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text("[[package]\nname = ")
+
+    with pytest.raises(LockfileError):
+        load(lock)
+
+
+def test_uv_missing_package_table_raises(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text("version = 1\nrevision = 3\n")
+
+    with pytest.raises(LockfileError):
+        load(lock)
+
+
+def test_pylock_parses_sources_and_artifacts() -> None:
+    pins = load(FIXTURES / "pylock.toml")
+    by_name = _by_name(pins)
+
+    assert len(pins) == 6
+    alpha = by_name["alpha"]
+    assert alpha.wheels == (
+        Artifact(
+            filename="alpha-2.0.0-py3-none-any.whl",
+            url="https://files.example/packages/alpha-2.0.0-py3-none-any.whl",
+        ),
+    )
+    assert alpha.sdist == Artifact(
+        filename="alpha-2.0.0.tar.gz",
+        url="https://files.example/packages/alpha-2.0.0.tar.gz",
+    )
+
+    winonly = by_name["winonly"]
+    assert winonly.wheels is not None
+    assert winonly.wheels[0].filename == "winonly-0.5.0-cp313-cp313-win_amd64.whl"
+
+    gitpkg = by_name["gitpkg"]
+    assert gitpkg.source == "git"
+    assert gitpkg.wheels is None
+    assert gitpkg.sdist is not None
+    assert gitpkg.sdist.filename == "gitpkg-0.1.0.tar.gz"
+
+    localpkg = by_name["localpkg"]
+    assert localpkg.source == "path"
+    assert localpkg.wheels is None
+    assert localpkg.sdist is not None
+    assert localpkg.sdist.filename == "localpkg-1.0.0.tar.gz"
+    assert localpkg.sdist.url is None
+
+    archivepkg = by_name["archivepkg"]
+    assert archivepkg.source == "url"
+    assert archivepkg.wheels is None
+
+    nowheels = by_name["nowheels"]
+    assert nowheels.source == "registry"
+    assert nowheels.wheels == ()
+    assert nowheels.sdist is None
+
+
+def test_pylock_prunes_markers() -> None:
+    linux_names = {pin.name for pin in load(FIXTURES / "pylock.toml", _linux_env())}
+    assert "alpha" in linux_names
+    assert "winonly" not in linux_names
+
+    windows_names = {pin.name for pin in load(FIXTURES / "pylock.toml", _windows_env())}
+    assert "winonly" in windows_names
+
+
+def test_pylock_rejects_unknown_lock_version(tmp_path: Path) -> None:
+    lock = tmp_path / "pylock.toml"
+    lock.write_text('lock-version = "2.0"\npackages = []\n')
+
+    with pytest.raises(LockfileError):
+        load(lock)
+
+
+def test_requirements_parses_pins_and_line_numbers() -> None:
+    pins = load(FIXTURES / "requirements.txt")
+    by_name = _by_name(pins)
+
+    assert {
+        "basepkg",
+        "pinned",
+        "range",
+        "unpinned",
+        "markerpkg",
+        "editablepkg",
+        "gitpkg",
+        "namedurl",
+        "localpkg",
+    } <= set(by_name)
+
+    basepkg = by_name["basepkg"]
+    assert basepkg.version == "1.0"
+    assert basepkg.line == 2
+    assert basepkg.lockfile == str(FIXTURES / "base.txt")
+
+    pinned = by_name["pinned"]
+    assert pinned.version == "2.3.4"
+    assert pinned.specifier is None
+    assert pinned.line == 5
+    assert pinned.lockfile == str(FIXTURES / "requirements.txt")
+
+    unpinned = by_name["unpinned"]
+    assert unpinned.version is None
+    assert unpinned.specifier == ""
+
+    ranged = by_name["range"]
+    assert ranged.version is None
+    assert ranged.specifier is not None
+    assert ">=1" in ranged.specifier
+    assert "<2" in ranged.specifier
+
+    assert by_name["editablepkg"].source == "editable"
+    assert by_name["editablepkg"].version is None
+    assert by_name["gitpkg"].source == "git"
+    assert by_name["namedurl"].source == "url"
+    assert by_name["namedurl"].name == "namedurl"
+    assert by_name["localpkg"].source == "path"
+    assert any(pin.source == "url" and pin.name.startswith("urlpkg") for pin in pins)
+
+
+def test_requirements_prunes_markers() -> None:
+    linux_names = {pin.name for pin in load(FIXTURES / "requirements.txt", _linux_env())}
+    assert "markerpkg" not in linux_names
+
+    windows_names = {pin.name for pin in load(FIXTURES / "requirements.txt", _windows_env())}
+    assert "markerpkg" in windows_names
+
+
+def test_requirements_include_cycle_raises(tmp_path: Path) -> None:
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    first.write_text("-r second.txt\n")
+    second.write_text("-r first.txt\n")
+
+    with pytest.raises(LockfileError):
+        load(first)
+
+
+def test_requirements_bad_line_raises(tmp_path: Path) -> None:
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("not a valid requirement ===\n")
+
+    with pytest.raises(LockfileError):
+        load(requirements)

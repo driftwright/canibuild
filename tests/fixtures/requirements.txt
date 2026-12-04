@@ -1,0 +1,16 @@
+--extra-index-url https://example.invalid/simple
+
+-r base.txt
+
+pinned==2.3.4 \
+    --hash=sha256:cccc \
+    --hash=sha256:dddd
+
+range>=1,<2
+unpinned
+markerpkg==1.0; sys_platform == "win32"
+-e ./vendor/editablepkg
+git+https://github.com/example/gitpkg.git#egg=gitpkg
+https://files.example/urlpkg-1.0-py3-none-any.whl
+namedurl @ https://files.example/namedurl-1.0-py3-none-any.whl
+./vendor/localpkg

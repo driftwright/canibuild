@@ -1,0 +1,4 @@
+# Base dependencies for the requirements fixture.
+basepkg==1.0 \
+    --hash=sha256:aaaa \
+    --hash=sha256:bbbb

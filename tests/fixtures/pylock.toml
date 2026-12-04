@@ -1,0 +1,49 @@
+lock-version = "1.0"
+created-by = "canibuild-test"
+requires-python = ">=3.10"
+
+[[packages]]
+name = "alpha"
+version = "2.0.0"
+marker = "python_version >= '3.10'"
+
+[[packages.wheels]]
+name = "alpha-2.0.0-py3-none-any.whl"
+url = "https://files.example/packages/alpha-2.0.0-py3-none-any.whl"
+
+[packages.sdist]
+name = "alpha-2.0.0.tar.gz"
+url = "https://files.example/packages/alpha-2.0.0.tar.gz"
+
+[[packages]]
+name = "winonly"
+version = "0.5.0"
+marker = "sys_platform == 'win32'"
+
+[[packages.wheels]]
+url = "https://files.example/packages/winonly-0.5.0-cp313-cp313-win_amd64.whl"
+
+[[packages]]
+name = "gitpkg"
+version = "0.1.0"
+source = { vcs = "git", url = "https://github.com/example/gitpkg.git", commit = "abc123" }
+
+[packages.sdist]
+url = "https://example.invalid/gitpkg-0.1.0.tar.gz"
+
+[[packages]]
+name = "localpkg"
+version = "1.0.0"
+source = { directory = "vendor/localpkg" }
+
+[packages.sdist]
+path = "vendor/localpkg-1.0.0.tar.gz"
+
+[[packages]]
+name = "archivepkg"
+version = "1.1.0"
+source = { archive = "https://files.example/archivepkg-1.1.0.tar.gz" }
+
+[[packages]]
+name = "nowheels"
+version = "2.0.0"

@@ -1,0 +1,568 @@
+"""Read pins and artifacts from uv, pylock and requirements lockfiles."""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from packaging.markers import Marker
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+
+from .model import Artifact, Pin
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - exercised on Python 3.10
+    import tomli as tomllib  # type: ignore[import-not-found]
+
+
+class LockfileError(Exception):
+    """A lockfile could not be read or understood."""
+
+
+_UV_SOURCES = {
+    "registry": "registry",
+    "editable": "editable",
+    "virtual": "virtual",
+    "git": "git",
+    "path": "path",
+    "directory": "path",
+    "url": "url",
+}
+
+_NAME_AT_URL = re.compile(
+    r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?"
+    r"\s*@\s*(?P<url>[^\s;]+)(?:\s*;\s*(?P<marker>.+))?$"
+)
+
+_OPTION_NAMES = {
+    "-c",
+    "--constraint",
+    "--index-url",
+    "--extra-index-url",
+    "-i",
+    "--find-links",
+    "-f",
+    "--trusted-host",
+    "--prefer-binary",
+    "--only-binary",
+    "--no-binary",
+    "--pre",
+    "--hash",
+}
+
+
+def detect_format(path: Path) -> str:
+    """Return the lockfile format indicated by a path's name."""
+    name = path.name.lower()
+    if name == "uv.lock":
+        return "uv.lock"
+    if name == "pylock.toml" or (name.startswith("pylock.") and name.endswith(".toml")):
+        return "pylock"
+    return "requirements"
+
+
+def load(path: Path, env: dict[str, str] | None = None) -> list[Pin]:
+    """Read a lockfile, dropping pins that do not apply to ``env`` when given."""
+    path = Path(path)
+    format_name = detect_format(path)
+    if format_name == "uv.lock":
+        return _load_uv(path, env)
+    if format_name == "pylock":
+        return _load_pylock(path, env)
+    return _load_requirements(path, env, [])
+
+
+def _load_toml(path: Path) -> dict[str, object]:
+    try:
+        with path.open("rb") as handle:
+            data = tomllib.load(handle)
+    except tomllib.TOMLDecodeError as exc:
+        raise LockfileError(f"{path}: invalid TOML: {exc}") from exc
+    return data
+
+
+def _last_segment(value: str) -> str:
+    text = value.strip()
+    if "://" in text or text.startswith("file:"):
+        text = unquote(urlsplit(text).path)
+    text = text.replace("\\", "/").rstrip("/")
+    return text.rsplit("/", 1)[-1]
+
+
+def _strip_extras(name: str) -> str:
+    return name.split("[", 1)[0]
+
+
+def _egg_name(reference: str) -> str | None:
+    if "#" not in reference:
+        return None
+    values = parse_qs(reference.split("#", 1)[1]).get("egg")
+    if not values:
+        return None
+    return _strip_extras(values[0])
+
+
+def _reference_name(reference: str) -> str:
+    egg = _egg_name(reference)
+    if egg:
+        return egg
+    raw = reference.split("#", 1)[0]
+    if "://" in raw or raw.startswith("file:"):
+        path = unquote(urlsplit(raw).path)
+    else:
+        path = raw
+    path = path.replace("\\", "/").rstrip("/")
+    name = path.rsplit("/", 1)[-1]
+    if name.endswith(".git"):
+        name = name[:-4]
+    if name in {"", ".", ".."} and "://" not in raw:
+        return Path(raw).resolve().name
+    return name or raw or reference
+
+
+def _looks_like_local_path(value: str) -> bool:
+    lowered = value.lower()
+    if lowered.startswith(("http://", "https://", "ftp://", "git://")):
+        return False
+    if lowered.startswith(("git+", "hg+", "svn+", "bzr+")):
+        return False
+    if lowered.startswith(("file://", "./", "../", "/", "~/", ".\\", "..\\")):
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", value):
+        return True
+    return "/" in value or "\\" in value
+
+
+def _looks_like_reference(value: str) -> bool:
+    lowered = value.lower()
+    if lowered.startswith(
+        ("http://", "https://", "ftp://", "file://", "git://", "git+", "hg+", "svn+", "bzr+")
+    ):
+        return True
+    return _looks_like_local_path(value)
+
+
+def _classify_reference(value: str) -> str:
+    lowered = value.lower()
+    if lowered.startswith(("git+", "hg+", "svn+", "bzr+")):
+        return "git"
+    if _looks_like_local_path(value):
+        return "path"
+    return "url"
+
+
+def _keep_marker(marker: str | None, env: dict[str, str] | None) -> bool:
+    if not marker or env is None:
+        return True
+    if re.search(r"\b(extra|group)\b", marker):
+        return True
+    try:
+        return bool(Marker(marker).evaluate(environment=env))
+    except Exception:
+        return True
+
+
+def _uv_source(package: dict[str, object]) -> str:
+    source = package.get("source")
+    if not isinstance(source, dict):
+        return "registry"
+    for key, kind in _UV_SOURCES.items():
+        if key in source:
+            return kind
+    return "registry"
+
+
+def _uv_is_root(package: dict[str, object]) -> bool:
+    source = package.get("source")
+    if not isinstance(source, dict):
+        return False
+    if "editable" in source or "virtual" in source:
+        return True
+    for key in ("path", "directory"):
+        if key in source and str(source[key]).replace("\\", "/").rstrip("/") == ".":
+            return True
+    return False
+
+
+def _uv_artifact(entry: dict[str, object]) -> Artifact | None:
+    url = entry.get("url")
+    if isinstance(url, str):
+        return Artifact(filename=_last_segment(url), url=url)
+    path = entry.get("path")
+    if isinstance(path, str):
+        return Artifact(filename=_last_segment(path), url=None)
+    filename = entry.get("filename")
+    if isinstance(filename, str):
+        return Artifact(filename=filename, url=None)
+    return None
+
+
+def _uv_pin(package: dict[str, object], path: Path) -> Pin:
+    source = _uv_source(package)
+    name = str(package.get("name", ""))
+    version = package.get("version")
+    wheels: tuple[Artifact, ...] | None = None
+    sdist: Artifact | None = None
+    if source == "registry":
+        raw_wheels = package.get("wheels")
+        artifacts: list[Artifact] = []
+        if isinstance(raw_wheels, list):
+            for entry in raw_wheels:
+                if isinstance(entry, dict):
+                    artifact = _uv_artifact(entry)
+                    if artifact is not None:
+                        artifacts.append(artifact)
+        wheels = tuple(artifacts)
+        raw_sdist = package.get("sdist")
+        if isinstance(raw_sdist, dict):
+            sdist = _uv_artifact(raw_sdist)
+    marker = package.get("marker")
+    return Pin(
+        name=name,
+        version=str(version) if version is not None else None,
+        source=source,
+        wheels=wheels,
+        sdist=sdist,
+        marker=str(marker) if marker is not None else None,
+        lockfile=str(path),
+    )
+
+
+def _uv_dependency_lists(package: dict[str, object]) -> list[list[object]]:
+    lists: list[list[object]] = []
+    dependencies = package.get("dependencies")
+    if isinstance(dependencies, list):
+        lists.append(dependencies)
+    for key in ("optional-dependencies", "dev-dependencies"):
+        groups = package.get(key)
+        if isinstance(groups, list):
+            lists.append(groups)
+        elif isinstance(groups, dict):
+            for group in groups.values():
+                if isinstance(group, list):
+                    lists.append(group)
+    return lists
+
+
+def _uv_source_key(source: object) -> object:
+    if isinstance(source, dict):
+        for key in _UV_SOURCES:
+            if key in source:
+                return _UV_SOURCES[key]
+    return source
+
+
+def _uv_source_matches(package_source: object, edge_source: object) -> bool:
+    if isinstance(edge_source, dict):
+        return package_source == edge_source
+    return _uv_source_key(package_source) == edge_source
+
+
+def _load_uv(path: Path, env: dict[str, str] | None) -> list[Pin]:
+    data = _load_toml(path)
+    if "package" not in data:
+        if not data:
+            return []
+        raise LockfileError(f"{path}: missing the [[package]] table")
+    raw_packages = data["package"]
+    if not isinstance(raw_packages, list):
+        raise LockfileError(f"{path}: the package entry must be an array of tables")
+    packages = [package for package in raw_packages if isinstance(package, dict)]
+    pins = [_uv_pin(package, path) for package in packages]
+    if env is None:
+        return pins
+
+    index: dict[str, list[int]] = {}
+    for position, package in enumerate(packages):
+        name = str(package.get("name", ""))
+        index.setdefault(str(canonicalize_name(name)), []).append(position)
+
+    roots = [position for position, package in enumerate(packages) if _uv_is_root(package)]
+    if not roots:
+        return pins
+
+    def targets(edge: dict[str, object]) -> list[int]:
+        name = edge.get("name")
+        if not isinstance(name, str):
+            return []
+        candidates = index.get(str(canonicalize_name(name)), [])
+        version = edge.get("version")
+        if version is not None:
+            candidates = [i for i in candidates if packages[i].get("version") == version]
+        source = edge.get("source")
+        if source is not None:
+            candidates = [
+                i for i in candidates if _uv_source_matches(packages[i].get("source"), source)
+            ]
+        return candidates
+
+    reachable: set[int] = set()
+    pending = list(roots)
+    while pending:
+        position = pending.pop()
+        if position in reachable:
+            continue
+        reachable.add(position)
+        package = packages[position]
+        for dependency_list in _uv_dependency_lists(package):
+            for edge in dependency_list:
+                if not isinstance(edge, dict):
+                    continue
+                marker = edge.get("marker")
+                if isinstance(marker, str) and not _keep_marker(marker, env):
+                    continue
+                pending.extend(targets(edge))
+
+    return [pin for position, pin in enumerate(pins) if position in reachable]
+
+
+def _pylock_source(package: dict[str, object]) -> str:
+    source = package.get("source")
+    if not isinstance(source, dict):
+        return "registry"
+    if "vcs" in source:
+        return "git"
+    if "directory" in source:
+        return "path"
+    if "archive" in source:
+        return "url"
+    return "registry"
+
+
+def _pylock_artifact(entry: dict[str, object]) -> Artifact | None:
+    url = entry.get("url")
+    path = entry.get("path")
+    name = entry.get("name")
+    filename = str(name) if isinstance(name, str) else None
+    if filename is None:
+        reference = url if isinstance(url, str) else path
+        if not isinstance(reference, str):
+            return None
+        filename = _last_segment(reference)
+    return Artifact(filename=filename, url=str(url) if isinstance(url, str) else None)
+
+
+def _load_pylock(path: Path, env: dict[str, str] | None) -> list[Pin]:
+    data = _load_toml(path)
+    lock_version = data.get("lock-version")
+    if not isinstance(lock_version, str) or not lock_version.startswith("1."):
+        raise LockfileError(f"{path}: unsupported lock-version {lock_version!r}; expected 1.x")
+    raw_packages = data.get("packages", [])
+    if not isinstance(raw_packages, list):
+        raise LockfileError(f"{path}: the packages entry must be an array of tables")
+
+    pins: list[Pin] = []
+    for raw_package in raw_packages:
+        if not isinstance(raw_package, dict):
+            continue
+        marker = raw_package.get("marker")
+        marker_text = str(marker) if marker is not None else None
+        if not _keep_marker(marker_text, env):
+            continue
+        source = _pylock_source(raw_package)
+        version = raw_package.get("version")
+        wheels: tuple[Artifact, ...] | None = None
+        raw_wheels = raw_package.get("wheels")
+        if isinstance(raw_wheels, list):
+            artifacts: list[Artifact] = []
+            for entry in raw_wheels:
+                if isinstance(entry, dict):
+                    artifact = _pylock_artifact(entry)
+                    if artifact is not None:
+                        artifacts.append(artifact)
+            wheels = tuple(artifacts)
+        elif source == "registry":
+            wheels = ()
+        sdist = None
+        raw_sdist = raw_package.get("sdist")
+        if isinstance(raw_sdist, dict):
+            sdist = _pylock_artifact(raw_sdist)
+        pins.append(
+            Pin(
+                name=str(raw_package.get("name", "")),
+                version=str(version) if version is not None else None,
+                source=source,
+                wheels=wheels,
+                sdist=sdist,
+                marker=marker_text,
+                lockfile=str(path),
+            )
+        )
+    return pins
+
+
+def _strip_comment(text: str) -> str:
+    for index, character in enumerate(text):
+        if character == "#" and (index == 0 or text[index - 1].isspace()):
+            return text[:index]
+    return text
+
+
+def _logical_lines(path: Path) -> list[tuple[int, str]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise LockfileError(f"{path}: cannot read file: {exc}") from exc
+    lines: list[tuple[int, str]] = []
+    buffer = ""
+    start: int | None = None
+    for number, physical in enumerate(text.splitlines(), 1):
+        line = physical.rstrip()
+        if start is None:
+            start = number
+        if line.endswith("\\"):
+            buffer += line[:-1] + " "
+            continue
+        buffer += line
+        lines.append((start, buffer))
+        buffer = ""
+        start = None
+    if start is not None:
+        lines.append((start, buffer))
+    return lines
+
+
+def _strip_trailing_options(text: str) -> str:
+    tokens = text.split()
+    for index, token in enumerate(tokens):
+        if index == 0:
+            continue
+        if token.split("=", 1)[0] in _OPTION_NAMES:
+            return " ".join(tokens[:index])
+    return text
+
+
+def _include_target(text: str) -> str | None:
+    tokens = text.split(maxsplit=1)
+    first = tokens[0]
+    if first in {"-r", "--requirement"}:
+        if len(tokens) < 2 or not tokens[1].strip():
+            raise LockfileError("requirement include is missing a filename")
+        return tokens[1].strip().strip("\"'")
+    if first.startswith("--requirement="):
+        return first.split("=", 1)[1].strip("\"'")
+    if first.startswith("-r") and first != "-r":
+        return first[2:].strip("\"'")
+    return None
+
+
+def _ignored_option(text: str) -> bool:
+    first = text.split()[0]
+    name = first.split("=", 1)[0]
+    if name in _OPTION_NAMES:
+        return True
+    return first.startswith(("-c", "-i", "-f")) and len(first) > 2
+
+
+def _editable_value(text: str) -> str | None:
+    tokens = text.split(maxsplit=1)
+    first = tokens[0]
+    if first in {"-e", "--editable"}:
+        return tokens[1].strip() if len(tokens) > 1 else ""
+    if first.startswith("--editable="):
+        return first.split("=", 1)[1]
+    if first.startswith("-e") and first != "-e":
+        return first[2:].lstrip("=")
+    return None
+
+
+def _try_reference(text: str) -> tuple[bool, str | None, str | None, str | None]:
+    match = _NAME_AT_URL.match(text)
+    if match:
+        return True, match.group("name"), match.group("url"), match.group("marker")
+    reference, marker = text, None
+    if ";" in text:
+        reference, marker = text.split(";", 1)
+        reference = reference.strip()
+        marker = marker.strip() or None
+    if _looks_like_reference(reference):
+        return True, _reference_name(reference), reference, marker
+    return False, None, None, None
+
+
+def _parse_requirement_line(
+    text: str, path: Path, line: int, env: dict[str, str] | None
+) -> Pin | None:
+    editable = _editable_value(text)
+    if editable is not None:
+        if not editable:
+            raise LockfileError(f"{path}:{line}: editable requirement needs a path")
+        return Pin(
+            name=_reference_name(editable),
+            version=None,
+            source="editable",
+            lockfile=str(path),
+            line=line,
+        )
+
+    handled, name, reference, marker = _try_reference(text)
+    if handled:
+        if not _keep_marker(marker, env):
+            return None
+        return Pin(
+            name=name or _reference_name(reference or text),
+            version=None,
+            source=_classify_reference(reference or text),
+            marker=marker,
+            lockfile=str(path),
+            line=line,
+        )
+
+    try:
+        requirement = Requirement(text)
+    except InvalidRequirement as exc:
+        raise LockfileError(f"{path}:{line}: cannot parse requirement {text!r}: {exc}") from exc
+
+    marker_text = str(requirement.marker) if requirement.marker is not None else None
+    if not _keep_marker(marker_text, env):
+        return None
+    specifiers = list(requirement.specifier)
+    version: str | None = None
+    specifier: str | None = str(requirement.specifier)
+    if (
+        len(specifiers) == 1
+        and specifiers[0].operator in {"==", "==="}
+        and "*" not in specifiers[0].version
+    ):
+        version = specifiers[0].version
+        specifier = None
+    return Pin(
+        name=requirement.name,
+        version=version,
+        specifier=specifier,
+        marker=marker_text,
+        lockfile=str(path),
+        line=line,
+    )
+
+
+def _load_requirements(path: Path, env: dict[str, str] | None, stack: list[Path]) -> list[Pin]:
+    resolved = path.resolve()
+    if resolved in stack:
+        raise LockfileError(f"{path}: recursive -r include")
+    stack.append(resolved)
+    try:
+        pins: list[Pin] = []
+        for line_number, logical in _logical_lines(path):
+            text = _strip_comment(logical).strip()
+            if not text:
+                continue
+            text = _strip_trailing_options(text)
+            if not text:
+                continue
+            include = _include_target(text)
+            if include is not None:
+                pins.extend(_load_requirements(path.parent / include, env, stack))
+                continue
+            if _ignored_option(text):
+                continue
+            pin = _parse_requirement_line(text, path, line_number, env)
+            if pin is not None:
+                pins.append(pin)
+        return pins
+    finally:
+        stack.pop()
