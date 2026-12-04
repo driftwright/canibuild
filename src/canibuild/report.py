@@ -1,0 +1,127 @@
+"""Render a check report as text or JSON."""
+
+from __future__ import annotations
+
+import json
+
+from . import __version__
+from .model import Finding, Report, Severity
+
+_HEADER = ("SEVERITY", "PACKAGE", "VERSION", "RULE", "PROBLEM")
+
+
+def _label(finding: Finding) -> str:
+    version = finding.version or ""
+    return f"{finding.package} {version}".strip()
+
+
+def _table(findings: list[Finding]) -> list[str]:
+    rows = [
+        (
+            finding.severity.value.upper(),
+            finding.package,
+            finding.version or "",
+            finding.rule,
+            finding.message,
+        )
+        for finding in findings
+    ]
+    widths = [
+        max([len(_HEADER[index])] + [len(row[index]) for row in rows])
+        for index in range(len(_HEADER))
+    ]
+
+    def format_row(row: tuple[str, ...]) -> str:
+        cells = [row[index].ljust(widths[index]) for index in range(len(row) - 1)]
+        return "  ".join(cells + [row[-1]]).rstrip()
+
+    return [format_row(_HEADER)] + [format_row(row) for row in rows]
+
+
+def render_text(report: Report, *, verbose: bool = False) -> str:
+    """Render the human-readable report."""
+
+    errors = [f for f in report.findings if f.severity is Severity.ERROR]
+    warnings = [f for f in report.findings if f.severity is Severity.WARNING]
+    problems = [f for f in report.findings if f.severity is not Severity.INFO]
+    infos = [f for f in report.findings if f.severity is Severity.INFO]
+    builds = report.builds_from_source
+    checked = report.checked + builds
+
+    lines = [
+        f"canibuild: {report.lockfile} for {report.target}",
+        f"{checked} pinned packages checked, {builds} build from source, "
+        f"{len(errors)} will fail, {len(warnings)} may fail",
+    ]
+
+    if problems or (verbose and infos):
+        lines.append("")
+        lines.extend(_table(problems + (infos if verbose else [])))
+
+    for finding in problems:
+        lines.append("")
+        lines.append(f"{_label(finding)}: {finding.message}")
+        for evidence in finding.evidence:
+            lines.append(f"  at {evidence}")
+        for fix in finding.fixes:
+            lines.append(f"  fix ({fix.tool}): {fix.summary}")
+            for snippet_line in fix.snippet.splitlines():
+                lines.append(f"      {snippet_line}")
+
+    if infos and not verbose:
+        lines.append(
+            "Builds from source with no known problem: "
+            + ", ".join(_label(finding) for finding in infos)
+        )
+
+    if report.skipped:
+        if verbose:
+            lines.append(f"Not checked: {len(report.skipped)}")
+            lines.extend(f"  {entry}" for entry in report.skipped)
+        else:
+            lines.append(f"Not checked: {len(report.skipped)} ({', '.join(report.skipped)})")
+
+    if not problems:
+        lines.append("No build failures found.")
+
+    return "\n".join(lines)
+
+
+def render_json(report: Report) -> str:
+    """Render the machine-readable report."""
+
+    errors = sum(1 for finding in report.findings if finding.severity is Severity.ERROR)
+    warnings = sum(1 for finding in report.findings if finding.severity is Severity.WARNING)
+    payload = {
+        "canibuild": __version__,
+        "lockfile": report.lockfile,
+        "target": report.target,
+        "summary": {
+            "checked": report.checked,
+            "builds_from_source": report.builds_from_source,
+            "errors": errors,
+            "warnings": warnings,
+        },
+        "findings": [
+            {
+                "package": finding.package,
+                "version": finding.version,
+                "severity": finding.severity.value,
+                "rule": finding.rule,
+                "message": finding.message,
+                "evidence": list(finding.evidence),
+                "build_constraint": finding.build_constraint,
+                "fixes": [
+                    {
+                        "tool": fix.tool,
+                        "summary": fix.summary,
+                        "snippet": fix.snippet,
+                    }
+                    for fix in finding.fixes
+                ],
+            }
+            for finding in report.findings
+        ],
+        "skipped": list(report.skipped),
+    }
+    return json.dumps(payload, indent=2)

@@ -1,0 +1,122 @@
+"""Command-line interface for canibuild."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from . import __version__, lockfiles
+from .check import check
+from .model import Report, Severity
+from .pypi import Index, default_cache_dir
+from .report import render_json, render_text
+from .target import Target
+
+_TOOL_NAMES = {"uv": "uv", "uv-pip": "uv pip", "pip": "pip", "poetry": "poetry"}
+_ALL_TOOLS = ("uv", "uv pip", "pip", "poetry")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="canibuild",
+        description="Check a lockfile for dependencies that will fail to build.",
+    )
+    parser.add_argument("lockfile", nargs="?", metavar="LOCKFILE")
+    parser.add_argument("--python", metavar="X.Y")
+    parser.add_argument("--platform", metavar="P")
+    parser.add_argument("--format", choices=["text", "json"], default="text")
+    parser.add_argument("--fail-on", choices=["error", "warning", "never"], default="error")
+    parser.add_argument(
+        "--tool",
+        action="append",
+        choices=["uv", "uv-pip", "pip", "poetry", "all"],
+        help="tool to write fixes for (repeatable)",
+    )
+    parser.add_argument("--cache-dir", metavar="DIR")
+    parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--jobs", type=int, default=8, metavar="N")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--version", action="version", version=f"canibuild {__version__}")
+    return parser
+
+
+def _tools(values: Sequence[str] | None) -> tuple[str, ...] | None:
+    if not values:
+        return None
+    result: list[str] = []
+    for value in values:
+        names = _ALL_TOOLS if value == "all" else (_TOOL_NAMES[value],)
+        for name in names:
+            if name not in result:
+                result.append(name)
+    return tuple(result)
+
+
+def _failed(report: Report, fail_on: str) -> bool:
+    if fail_on == "never":
+        return False
+    threshold = Severity.ERROR if fail_on == "error" else Severity.WARNING
+    return any(finding.severity.rank >= threshold.rank for finding in report.findings)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command-line interface and return an exit code."""
+
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "check":
+        args_list = args_list[1:]
+    parser = _parser()
+    try:
+        args = parser.parse_args(args_list)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 0
+
+    if not args.lockfile:
+        parser.print_usage(sys.stderr)
+        print(
+            "canibuild: error: the following arguments are required: LOCKFILE",
+            file=sys.stderr,
+        )
+        return 2
+    path = Path(args.lockfile)
+    if not path.is_file():
+        print(f"canibuild: {path}: no such file", file=sys.stderr)
+        return 2
+
+    try:
+        target = Target.parse(args.python, args.platform)
+    except ValueError as exc:
+        print(f"canibuild: {exc}", file=sys.stderr)
+        return 2
+
+    if args.jobs < 1:
+        print("canibuild: --jobs must be at least 1", file=sys.stderr)
+        return 2
+
+    if args.no_cache:
+        cache_dir = None
+    elif args.cache_dir is not None:
+        cache_dir = Path(args.cache_dir)
+    else:
+        cache_dir = default_cache_dir()
+    index = Index(cache_dir=cache_dir)
+
+    try:
+        report = check(
+            path,
+            target,
+            index,
+            tools=_tools(args.tool),
+            jobs=args.jobs,
+        )
+    except lockfiles.LockfileError as exc:
+        print(f"canibuild: {exc}", file=sys.stderr)
+        return 2
+
+    if args.format == "json":
+        print(render_json(report))
+    else:
+        print(render_text(report, verbose=args.verbose))
+    return 1 if _failed(report, args.fail_on) else 0

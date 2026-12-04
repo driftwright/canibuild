@@ -1,0 +1,195 @@
+"""Tests for the command-line interface."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from canibuild import __version__, cli
+from canibuild.lockfiles import LockfileError
+from canibuild.model import Finding, Report, Severity
+from canibuild.target import Target
+
+
+def sample(report: Report, *findings: Finding) -> Report:
+    report.findings = list(findings)
+    return report
+
+
+def finding(severity: Severity, rule: str = "test") -> Finding:
+    return Finding(
+        package="demo",
+        version="1.0",
+        severity=severity,
+        rule=rule,
+        message="demo message",
+        evidence=("setup.py:1: import pkg_resources",),
+    )
+
+
+def report(tmp_path: Path) -> Report:
+    return Report(lockfile=str(tmp_path / "uv.lock"), target="CPython 3.12 on linux-x86_64")
+
+
+@pytest.fixture
+def lockfile(tmp_path: Path) -> Path:
+    path = tmp_path / "uv.lock"
+    path.write_text("version = 1\n")
+    return path
+
+
+def install_check(
+    monkeypatch: pytest.MonkeyPatch,
+    result: Report | None = None,
+    error: Exception | None = None,
+) -> dict[str, object]:
+    calls: dict[str, object] = {}
+
+    def fake_check(path: Path, target: Target, index: object, **kwargs: object) -> Report:
+        calls["path"] = path
+        calls["target"] = target
+        calls["kwargs"] = kwargs
+        if error is not None:
+            raise error
+        assert result is not None
+        return result
+
+    monkeypatch.setattr(cli, "check", fake_check)
+    return calls
+
+
+def test_version(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["--version"]) == 0
+    assert __version__ in capsys.readouterr().out
+
+
+def test_no_findings_exits_zero(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main([str(lockfile)]) == 0
+
+
+def test_error_exits_one_by_default(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    install_check(monkeypatch, sample(report(tmp_path), finding(Severity.ERROR)))
+
+    assert cli.main([str(lockfile)]) == 1
+
+
+def test_check_subcommand(monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path) -> None:
+    install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main(["check", str(lockfile)]) == 0
+
+
+def test_fail_on_warning_and_never(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    install_check(monkeypatch, sample(report(tmp_path), finding(Severity.WARNING)))
+
+    assert cli.main([str(lockfile)]) == 0
+    assert cli.main(["--fail-on", "warning", str(lockfile)]) == 1
+
+    install_check(monkeypatch, sample(report(tmp_path), finding(Severity.ERROR)))
+    assert cli.main(["--fail-on", "never", str(lockfile)]) == 0
+
+
+def test_json_output_has_the_expected_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    install_check(monkeypatch, sample(report(tmp_path), finding(Severity.ERROR)))
+
+    assert cli.main(["--format", "json", str(lockfile)]) == 1
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["canibuild"] == __version__
+    assert set(payload) == {
+        "canibuild",
+        "lockfile",
+        "target",
+        "summary",
+        "findings",
+        "skipped",
+    }
+    assert payload["summary"]["errors"] == 1
+    assert payload["findings"][0]["rule"] == "test"
+
+
+def test_tool_all_is_expanded(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    calls = install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main(["--tool", "all", str(lockfile)]) == 0
+    assert calls["kwargs"] == {
+        "tools": ("uv", "uv pip", "pip", "poetry"),
+        "jobs": 8,
+    }
+
+
+def test_bad_platform_exits_two(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main(["--platform", "nonsense", str(lockfile)]) == 2
+    captured = capsys.readouterr()
+    assert "unknown platform" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_bad_python_exits_two(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main(["--python", "two", str(lockfile)]) == 2
+
+
+def test_no_lockfile_exits_two() -> None:
+    assert cli.main([]) == 2
+
+
+def test_missing_file_exits_two(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main([str(tmp_path / "missing.lock")]) == 2
+
+
+def test_lockfile_error_exits_two(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    install_check(monkeypatch, error=LockfileError("bad lockfile"))
+
+    assert cli.main([str(lockfile)]) == 2
+
+
+def test_python_dash_m_runs() -> None:
+    env = dict(os.environ)
+    root = Path(__file__).resolve().parents[1]
+    env["PYTHONPATH"] = str(root / "src")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "canibuild", "--version"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert __version__ in result.stdout
