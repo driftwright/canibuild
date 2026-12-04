@@ -42,6 +42,10 @@ def test_parse_platform_aliases_and_raw_tags() -> None:
     assert "manylinux2010_x86_64" in tags
     assert "manylinux1_x86_64" in tags
 
+    other = Target.parse(platform="freebsd_13_2_release_amd64")
+    assert other.platform == "freebsd_13_2_release_amd64"
+    assert "freebsd_13_2_release_amd64" in {tag.platform for tag in other.tags()}
+
 
 def test_describe_uses_canonical_platform() -> None:
     assert Target.parse(python="3.13", platform="linux").describe() == (

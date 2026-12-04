@@ -32,8 +32,6 @@ _ALIASES = {
     "win32": "windows-x86",
 }
 
-_RAW_PREFIXES = ("manylinux", "musllinux_", "macosx_", "linux_", "win_")
-
 
 def _current_python() -> tuple[tuple[int, int], str]:
     return (sys.version_info[0], sys.version_info[1]), platform_module.python_version()
@@ -92,7 +90,7 @@ def _parse_platform(value: str) -> str:
     if key in _ALIASES:
         return _ALIASES[key]
     lowered = text.lower()
-    if lowered == "any" or lowered.startswith(_RAW_PREFIXES):
+    if lowered == "any" or "_" in lowered:
         return lowered
     raise ValueError(
         f"unknown platform {value!r}; use an alias such as 'linux-x86_64' "
@@ -155,7 +153,7 @@ def _platform_tags(platform: str) -> list[str]:
         maximum = int(match.group(1))
         arch = match.group(2)
         minimum = 5 if arch == "x86_64" else 17
-        return _manylinux_tags(arch, maximum, minimum)
+        return _manylinux_tags(arch, maximum, minimum) or [platform]
     return [platform]
 
 
