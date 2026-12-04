@@ -229,3 +229,25 @@ def test_explicit_python_outside_requires_python_warns(
 
     assert calls["target"].python == (3, 12)  # type: ignore[attr-defined]
     assert "outside this lockfile's requires-python" in capsys.readouterr().err
+
+
+def test_several_lockfiles_fail_if_any_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean = tmp_path / "a" / "requirements.txt"
+    broken = tmp_path / "b" / "requirements.txt"
+    for path in (clean, broken):
+        path.parent.mkdir()
+        path.write_text("")
+
+    def fake_check(path: Path, target: Target, index: object, **kwargs: object) -> Report:
+        result = Report(lockfile=str(path), target="t")
+        if path == broken:
+            result.findings = [finding(Severity.ERROR)]
+        return result
+
+    monkeypatch.setattr(cli, "check", fake_check)
+
+    assert cli.main([str(clean), str(broken), "--format", "json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["lockfile"] for item in payload] == [str(clean), str(broken)]

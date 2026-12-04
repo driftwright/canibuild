@@ -25,7 +25,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="canibuild",
         description="Check a lockfile for dependencies that will fail to build.",
     )
-    parser.add_argument("lockfile", nargs="?", metavar="LOCKFILE")
+    parser.add_argument("lockfiles", nargs="*", metavar="LOCKFILE")
     parser.add_argument("--python", metavar="X.Y")
     parser.add_argument("--platform", metavar="P")
     parser.add_argument("--format", choices=["text", "json"], default="text")
@@ -110,30 +110,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 0
 
-    if not args.lockfile:
+    if not args.lockfiles:
         parser.print_usage(sys.stderr)
         print(
             "canibuild: error: the following arguments are required: LOCKFILE",
             file=sys.stderr,
         )
         return 2
-    path = Path(args.lockfile)
-    if not path.is_file():
-        print(f"canibuild: {path}: no such file", file=sys.stderr)
-        return 2
-
-    try:
-        target = Target.parse(args.python, args.platform)
-        target = _within_requires_python(path, target, explicit=args.python is not None)
-    except ValueError as exc:
-        print(f"canibuild: {exc}", file=sys.stderr)
-        return 2
-    except lockfiles.LockfileError as exc:
-        print(f"canibuild: {exc}", file=sys.stderr)
-        return 2
-
     if args.jobs < 1:
         print("canibuild: --jobs must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        base_target = Target.parse(args.python, args.platform)
+    except ValueError as exc:
+        print(f"canibuild: {exc}", file=sys.stderr)
         return 2
 
     if args.no_cache:
@@ -144,20 +134,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         cache_dir = default_cache_dir()
     index = Index(cache_dir=cache_dir)
 
-    try:
-        report = check(
-            path,
-            target,
-            index,
-            tools=_tools(args.tool),
-            jobs=args.jobs,
-        )
-    except lockfiles.LockfileError as exc:
-        print(f"canibuild: {exc}", file=sys.stderr)
-        return 2
+    reports: list[Report] = []
+    for name in args.lockfiles:
+        path = Path(name)
+        if not path.is_file():
+            print(f"canibuild: {path}: no such file", file=sys.stderr)
+            return 2
+        try:
+            target = _within_requires_python(path, base_target, explicit=args.python is not None)
+            reports.append(check(path, target, index, tools=_tools(args.tool), jobs=args.jobs))
+        except lockfiles.LockfileError as exc:
+            print(f"canibuild: {exc}", file=sys.stderr)
+            return 2
 
     if args.format == "json":
-        print(render_json(report))
+        if len(reports) == 1:
+            print(render_json(reports[0]))
+        else:
+            print("[\n" + ",\n".join(render_json(r) for r in reports) + "\n]")
     else:
-        print(render_text(report, verbose=args.verbose))
-    return 1 if _failed(report, args.fail_on) else 0
+        print("\n\n".join(render_text(r, verbose=args.verbose) for r in reports))
+    return 1 if any(_failed(r, args.fail_on) for r in reports) else 0
