@@ -49,6 +49,8 @@ PROVIDED_BY: dict[str, set[str]] = {
     "jinja2": {"jinja2"},
 }
 
+DEFERRED_SUFFIX = " (inside a function; fails if that code runs during the build)"
+
 
 @dataclass(frozen=True)
 class RemovedApi:
@@ -111,6 +113,7 @@ class _Import:
     module: str
     lineno: int
     guarded: bool
+    deferred: bool
     file: str
     display: str
 
@@ -233,6 +236,7 @@ class _Collector(ast.NodeVisitor):
     def __init__(self, filename: str) -> None:
         self.filename = filename
         self.guarded = 0
+        self.deferred = 0
         self.imports: list[_Import] = []
         self.setup_calls: list[_SetupCall] = []
 
@@ -244,10 +248,28 @@ class _Collector(ast.NodeVisitor):
                 module=module,
                 lineno=lineno,
                 guarded=self.guarded > 0,
+                deferred=self.deferred > 0,
                 file=self.filename,
                 display=display,
             )
         )
+
+    def _visit_deferred(self, node: ast.AST) -> None:
+        self.deferred += 1
+        self.generic_visit(node)
+        self.deferred -= 1
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_deferred(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_deferred(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_deferred(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_deferred(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -415,8 +437,26 @@ def _provided_names(requires: Sequence[str]) -> set[str]:
     return result
 
 
-def _guarded_imports(imports: Sequence[_Import], module: str) -> list[_Import]:
+def _matching_imports(imports: Sequence[_Import], module: str) -> list[_Import]:
     return [item for item in imports if not item.guarded and _matches(item.module, module)]
+
+
+def _module_level_import(matches: Sequence[_Import]) -> _Import | None:
+    for item in matches:
+        if not item.deferred:
+            return item
+    return matches[0] if matches else None
+
+
+def _removed_api_groups() -> list[tuple[str, list[RemovedApi]]]:
+    grouped: dict[str, list[RemovedApi]] = {}
+    order: list[str] = []
+    for api in REMOVED_SETUPTOOLS_APIS:
+        if api.rule not in grouped:
+            grouped[api.rule] = []
+            order.append(api.rule)
+        grouped[api.rule].append(api)
+    return [(rule, grouped[rule]) for rule in order]
 
 
 def analyze(
@@ -442,6 +482,7 @@ def analyze(
         *,
         evidence: tuple[str, ...] = (),
         build_constraint: str | None = None,
+        missing_requirement: str | None = None,
     ) -> None:
         findings.append(
             Finding(
@@ -452,12 +493,21 @@ def analyze(
                 message=message,
                 evidence=evidence,
                 build_constraint=build_constraint,
+                missing_requirement=missing_requirement,
             )
         )
 
     if info.setup_py is not None:
         try:
-            _scan_file("setup.py", info.setup_py, info.files, 0, {"setup.py"}, imports, setup_calls)
+            _scan_file(
+                "setup.py",
+                info.setup_py,
+                info.files,
+                0,
+                {"setup.py"},
+                imports,
+                setup_calls,
+            )
         except SyntaxError as exc:
             if env.runs_setup_py:
                 add(
@@ -469,32 +519,52 @@ def analyze(
                 return findings
 
     if env.runs_setup_py:
-        pkg_resources = _guarded_imports(imports, "pkg_resources")
-        if pkg_resources and env.setuptools is not None and env.setuptools >= Version("82"):
-            add(
-                Severity.ERROR,
-                "pkg-resources",
+        pkg_resources = _module_level_import(_matching_imports(imports, "pkg_resources"))
+        if (
+            pkg_resources is not None
+            and env.setuptools is not None
+            and env.setuptools >= Version("82")
+        ):
+            message = (
                 "setup.py imports pkg_resources, which setuptools 82 removed; "
-                f"a fresh build gets setuptools {env.setuptools}",
-                evidence=(_evidence(pkg_resources[0]),),
+                f"a fresh build gets setuptools {env.setuptools}"
+            )
+            if pkg_resources.deferred:
+                message += DEFERRED_SUFFIX
+            add(
+                Severity.WARNING if pkg_resources.deferred else Severity.ERROR,
+                "pkg-resources",
+                message,
+                evidence=(_evidence(pkg_resources),),
                 build_constraint="setuptools<82",
             )
 
-        reported: set[str] = set()
-        for api in REMOVED_SETUPTOOLS_APIS:
-            if api.module is None or api.rule in reported:
+        for rule, apis in _removed_api_groups():
+            api_matches: list[tuple[_Import, RemovedApi]] = []
+            for api in apis:
+                if api.module is None:
+                    continue
+                api_matches.extend((item, api) for item in _matching_imports(imports, api.module))
+            if not api_matches:
                 continue
-            matches = _guarded_imports(imports, api.module)
-            if matches and env.setuptools is not None and env.setuptools >= api.removed_in:
-                reported.add(api.rule)
-                add(
-                    Severity.ERROR,
-                    api.rule,
-                    f"setup.py imports {api.name}, which setuptools "
-                    f"{api.removed_in} removed; a fresh build gets setuptools {env.setuptools}",
-                    evidence=(_evidence(matches[0]),),
-                    build_constraint="setuptools<" + _constraint_bound(api.removed_in),
-                )
+            chosen, api = next(
+                ((item, api) for item, api in api_matches if not item.deferred), api_matches[0]
+            )
+            if env.setuptools is None or env.setuptools < api.removed_in:
+                continue
+            message = (
+                f"setup.py imports {api.name}, which setuptools "
+                f"{api.removed_in} removed; a fresh build gets setuptools {env.setuptools}"
+            )
+            if chosen.deferred:
+                message += DEFERRED_SUFFIX
+            add(
+                Severity.WARNING if chosen.deferred else Severity.ERROR,
+                rule,
+                message,
+                evidence=(_evidence(chosen),),
+                build_constraint="setuptools<" + _constraint_bound(api.removed_in),
+            )
 
         use_2to3 = [
             call for call in setup_calls if call.file == "setup.py" and "use_2to3" in call.keywords
@@ -510,14 +580,17 @@ def analyze(
             )
 
     if info.setup_py is not None:
-        numpy_distutils = _guarded_imports(imports, "numpy.distutils")
-        if numpy_distutils:
+        chosen_numpy = _module_level_import(_matching_imports(imports, "numpy.distutils"))
+        if chosen_numpy is not None:
             if python >= (3, 12):
+                message = "numpy.distutils does not exist on Python 3.12+"
+                if chosen_numpy.deferred:
+                    message += DEFERRED_SUFFIX
                 add(
-                    Severity.ERROR,
+                    Severity.WARNING if chosen_numpy.deferred else Severity.ERROR,
                     "numpy-distutils",
-                    "numpy.distutils does not exist on Python 3.12+",
-                    evidence=(_evidence(numpy_distutils[0]),),
+                    message,
+                    evidence=(_evidence(chosen_numpy),),
                 )
             else:
                 numpy_specs = _specifiers(env.requires, "numpy")
@@ -532,29 +605,39 @@ def analyze(
                 )
                 numpy_version = _newest(candidates)
                 if numpy_version is not None and numpy_version >= Version("2"):
-                    add(
-                        Severity.ERROR,
-                        "numpy-distutils",
+                    message = (
                         "setup.py imports numpy.distutils, which numpy 2 removed; "
-                        f"a fresh build gets numpy {numpy_version}",
-                        evidence=(_evidence(numpy_distutils[0]),),
+                        f"a fresh build gets numpy {numpy_version}"
+                    )
+                    if chosen_numpy.deferred:
+                        message += DEFERRED_SUFFIX
+                    add(
+                        Severity.WARNING if chosen_numpy.deferred else Severity.ERROR,
+                        "numpy-distutils",
+                        message,
+                        evidence=(_evidence(chosen_numpy),),
                         build_constraint="numpy<2",
                     )
 
-        distutils = _guarded_imports(imports, "distutils")
-        if distutils and python >= (3, 12) and env.setuptools is None:
-            add(
-                Severity.ERROR,
-                "distutils",
+        chosen_distutils = _module_level_import(_matching_imports(imports, "distutils"))
+        if chosen_distutils is not None and python >= (3, 12) and env.setuptools is None:
+            message = (
                 "setup.py imports distutils, which was removed in Python 3.12 "
-                "and setuptools is not in the build environment",
-                evidence=(_evidence(distutils[0]),),
+                "and setuptools is not in the build environment"
+            )
+            if chosen_distutils.deferred:
+                message += DEFERRED_SUFFIX
+            add(
+                Severity.WARNING if chosen_distutils.deferred else Severity.ERROR,
+                "distutils",
+                message,
+                evidence=(_evidence(chosen_distutils),),
             )
 
         provided = _provided_names(env.requires)
         reported_modules: set[str] = set()
         for item in imports:
-            if item.guarded or item.file != "setup.py":
+            if item.guarded or item.deferred or item.file != "setup.py":
                 continue
             top = item.module.split(".")[0]
             key = top.lower()
@@ -565,12 +648,17 @@ def analyze(
             if _is_local(top, info.files) or _provides(top, provided):
                 continue
             reported_modules.add(key)
+            if key in PROVIDED_BY:
+                missing = sorted(PROVIDED_BY[key])[0]
+            else:
+                missing = top
             add(
                 Severity.ERROR if key in PROVIDED_BY else Severity.WARNING,
                 "missing-build-requires",
                 f"setup.py imports {top}, but the sdist doesn't list it in "
                 "build-system.requires, so an isolated build can't import it",
                 evidence=(_evidence(item),),
+                missing_requirement=missing,
             )
 
     compiles = info.has_native_sources or any(

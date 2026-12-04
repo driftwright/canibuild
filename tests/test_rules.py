@@ -242,3 +242,111 @@ def test_unparsable_setup_py_is_a_warning(build_sdist: Builder) -> None:
     assert len(result) == 1
     assert result[0].rule == "setup-py-unparsable"
     assert result[0].severity is Severity.WARNING
+
+
+def test_deferred_import_is_ignored_for_missing_requires(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "def build():\n    import numpy\n")
+
+    assert not by_rule(result, "missing-build-requires")
+
+
+def test_class_body_import_is_ignored_for_missing_requires(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "class Build:\n    import numpy\n")
+
+    assert not by_rule(result, "missing-build-requires")
+
+
+def test_deferred_pkg_resources_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "def build():\n    import pkg_resources\n")
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+    assert matches[0].build_constraint == "setuptools<82"
+    assert matches[0].message.endswith(
+        " (inside a function; fails if that code runs during the build)"
+    )
+
+
+def test_module_level_import_wins_over_deferred(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "import pkg_resources\n\ndef build():\n    import pkg_resources\n",
+    )
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].evidence == ("setup.py:1: import pkg_resources",)
+
+
+def test_deferred_removed_setuptools_api_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "def build():\n    from setuptools.command import test\n",
+    )
+
+    matches = by_rule(result, "setuptools-test-command")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+    assert matches[0].message.endswith(
+        " (inside a function; fails if that code runs during the build)"
+    )
+
+
+def test_deferred_numpy_distutils_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "def build():\n    import numpy.distutils\n",
+        python=(3, 12),
+    )
+
+    matches = by_rule(result, "numpy-distutils")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+
+
+def test_deferred_distutils_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "def build():\n    import distutils\n",
+        pyproject='[build-system]\nrequires = ["flit_core>=3.2"]\n'
+        'build-backend = "flit_core.buildapi"\n',
+        python=(3, 12),
+    )
+
+    matches = by_rule(result, "distutils")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+
+
+def test_missing_numpy_sets_missing_requirement(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "import numpy\n")
+
+    matches = by_rule(result, "missing-build-requires")
+    assert len(matches) == 1
+    assert matches[0].missing_requirement == "numpy"
+
+
+def test_cython_sets_missing_requirement(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "from Cython.Build import cythonize\n")
+
+    matches = by_rule(result, "missing-build-requires")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].missing_requirement == "cython"
+    assert matches[0].evidence == ("setup.py:1: from Cython.Build import cythonize",)
+
+
+def test_yaml_sets_distribution_name(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "import yaml\n")
+
+    assert by_rule(result, "missing-build-requires")[0].missing_requirement == "pyyaml"
+
+
+def test_unknown_import_sets_top_level_name(build_sdist: Builder) -> None:
+    result = findings(build_sdist, "import some_unknown_package\n")
+
+    assert (
+        by_rule(result, "missing-build-requires")[0].missing_requirement == "some_unknown_package"
+    )
