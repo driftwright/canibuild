@@ -1,0 +1,67 @@
+name: integrations
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clean lockfile passes
+        uses: ./
+        with:
+          lockfiles: examples/clean/uv.lock
+
+      - name: Broken lockfile fails
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          lockfiles: examples/broken/requirements.txt
+          python: "3.12"
+          tool: uv-pip pip
+
+      - name: Check the broken run failed and found flatdict
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          REPORT: ${{ steps.broken.outputs.report }}
+        run: |
+          test "$OUTCOME" = failure
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          reports = json.load(open(sys.argv[1]))
+          rules = [(f["package"], f["rule"]) for r in reports for f in r["findings"]]
+          assert ("flatdict", "pkg-resources") in rules, rules
+          PY
+
+      - name: Lockfiles found automatically
+        uses: ./
+        with:
+          working-directory: examples/clean
+
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Hook passes on the clean lockfile
+        run: uvx pre-commit try-repo . canibuild --files examples/clean/uv.lock examples/clean/pyproject.toml
+      - name: Hook fails on the broken lockfile
+        run: |
+          if uvx pre-commit try-repo . canibuild --files examples/broken/requirements.txt; then
+            echo "expected the hook to fail"; exit 1
+          fi
