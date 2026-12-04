@@ -123,7 +123,15 @@ def test_json_output_has_the_expected_keys(
         "skipped",
     }
     assert payload["summary"]["errors"] == 1
+    assert set(payload["summary"]) == {
+        "packages",
+        "checked",
+        "builds_from_source",
+        "errors",
+        "warnings",
+    }
     assert payload["findings"][0]["rule"] == "test"
+    assert payload["findings"][0]["missing_requirement"] is None
 
 
 def test_tool_all_is_expanded(

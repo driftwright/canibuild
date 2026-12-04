@@ -113,6 +113,7 @@ def render_json(report: Report) -> str:
         "lockfile": report.lockfile,
         "target": report.target,
         "summary": {
+            "packages": report.checked + report.builds_from_source,
             "checked": report.checked,
             "builds_from_source": report.builds_from_source,
             "errors": errors,
@@ -127,6 +128,7 @@ def render_json(report: Report) -> str:
                 "message": finding.message,
                 "evidence": list(finding.evidence),
                 "build_constraint": finding.build_constraint,
+                "missing_requirement": finding.missing_requirement,
                 "fixes": [
                     {
                         "tool": fix.tool,
