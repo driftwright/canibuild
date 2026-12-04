@@ -26,7 +26,7 @@ url = "https://files.example/packages/winonly-0.5.0-cp313-cp313-win_amd64.whl"
 [[packages]]
 name = "gitpkg"
 version = "0.1.0"
-source = { vcs = "git", url = "https://github.com/example/gitpkg.git", commit = "abc123" }
+vcs = { type = "git", url = "https://github.com/example/gitpkg.git", commit-id = "abc123" }
 
 [packages.sdist]
 url = "https://example.invalid/gitpkg-0.1.0.tar.gz"
@@ -34,7 +34,7 @@ url = "https://example.invalid/gitpkg-0.1.0.tar.gz"
 [[packages]]
 name = "localpkg"
 version = "1.0.0"
-source = { directory = "vendor/localpkg" }
+directory = { path = "vendor/localpkg" }
 
 [packages.sdist]
 path = "vendor/localpkg-1.0.0.tar.gz"
@@ -42,8 +42,12 @@ path = "vendor/localpkg-1.0.0.tar.gz"
 [[packages]]
 name = "archivepkg"
 version = "1.1.0"
-source = { archive = "https://files.example/archivepkg-1.1.0.tar.gz" }
+archive = { url = "https://files.example/archivepkg-1.1.0.tar.gz", hashes = { sha256 = "00" } }
 
 [[packages]]
 name = "nowheels"
 version = "2.0.0"
+
+[[packages]]
+name = "myproject"
+directory = { path = ".", editable = true }

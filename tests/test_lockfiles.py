@@ -125,7 +125,8 @@ def test_pylock_parses_sources_and_artifacts() -> None:
     pins = load(FIXTURES / "pylock.toml")
     by_name = _by_name(pins)
 
-    assert len(pins) == 6
+    assert len(pins) == 7
+    assert by_name["myproject"].source == "editable"
     alpha = by_name["alpha"]
     assert alpha.wheels == (
         Artifact(

@@ -330,14 +330,13 @@ def _load_uv(path: Path, env: dict[str, str] | None) -> list[Pin]:
 
 
 def _pylock_source(package: dict[str, object]) -> str:
-    source = package.get("source")
-    if not isinstance(source, dict):
-        return "registry"
-    if "vcs" in source:
+    # PEP 751 puts vcs, directory and archive tables directly on the package.
+    if isinstance(package.get("vcs"), dict):
         return "git"
-    if "directory" in source:
-        return "path"
-    if "archive" in source:
+    directory = package.get("directory")
+    if isinstance(directory, dict):
+        return "editable" if directory.get("editable") else "path"
+    if isinstance(package.get("archive"), dict):
         return "url"
     return "registry"
 
