@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -57,8 +57,17 @@ def _latest(index: Index, pin: Pin, target: Target) -> Version | None:
     return None
 
 
-def _upgrade(index: Index, pin: Pin, target: Target) -> str | None:
-    """Return the oldest release newer than the pin that has a wheel for the target."""
+def _upgrade(
+    index: Index,
+    pin: Pin,
+    target: Target,
+    sdist_is_clean: Callable[[str, FileInfo], bool] | None = None,
+) -> tuple[str, str] | None:
+    """Return the oldest newer release that installs cleanly, and why.
+
+    The reason is "wheel" when that release has a wheel for the target, or "sdist" when
+    it would still build from source but its sdist shows none of the known problems.
+    """
     if pin.version is None:
         return None
     try:
@@ -67,18 +76,23 @@ def _upgrade(index: Index, pin: Pin, target: Target) -> str | None:
         return None
     tags = target.tags()
     newer = sorted(version for version in index.versions(pin.name) if version > pinned)
+    sdist_checks = 0
     for version in newer[:60]:
         try:
             files = index.release_files(pin.name, str(version))
         except (FetchError, OSError, ValueError):
             continue
+        usable = [item for item in files if not item.yanked]
         if any(
-            item.packagetype == "bdist_wheel"
-            and not item.yanked
-            and wheel_is_compatible(item.filename, tags)
-            for item in files
+            item.packagetype == "bdist_wheel" and wheel_is_compatible(item.filename, tags)
+            for item in usable
         ):
-            return str(version)
+            return str(version), "wheel"
+        sdists = [item for item in usable if item.packagetype == "sdist"]
+        if sdist_is_clean is not None and sdists and sdist_checks < 5:
+            sdist_checks += 1
+            if sdist_is_clean(str(version), sdists[0]):
+                return str(version), "sdist"
     return None
 
 
@@ -119,7 +133,7 @@ def _with_fixes(
     findings: list[Finding],
     pin: Pin,
     *,
-    upgrade_to: str | None,
+    upgrade_to: tuple[str, str] | None,
     tools: Sequence[str],
     note: str | None,
     lockfile: str = "requirements.txt",
@@ -130,7 +144,13 @@ def _with_fixes(
         if note is not None:
             evidence = evidence + (note,)
         if finding.severity.rank > Severity.INFO.rank:
-            fixes = fixes_for(finding, upgrade_to=upgrade_to, tools=tools, lockfile=lockfile)
+            fixes = fixes_for(
+                finding,
+                upgrade_to=upgrade_to[0] if upgrade_to else None,
+                upgrade_reason=upgrade_to[1] if upgrade_to else "wheel",
+                tools=tools,
+                lockfile=lockfile,
+            )
             result.append(replace(finding, evidence=evidence, fixes=fixes))
         else:
             result.append(replace(finding, evidence=evidence))
@@ -202,19 +222,30 @@ def _check_pin(
             )
         )
 
+    def analyze(url: str, filename: str, version: str | None) -> list[Finding]:
+        info = inspect_sdist(index.download(url, filename), filename)
+        return rules.analyze(
+            info,
+            package=pin.name,
+            version=version,
+            python=target.python,
+            setuptools_versions=shared.get("setuptools"),
+            numpy_versions=shared.get("numpy"),
+            tool_versions={
+                tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES
+            },
+        )
+
+    def sdist_is_clean(version: str, item: FileInfo) -> bool:
+        try:
+            later = analyze(item.url, item.filename, version)
+        except (FetchError, OSError, SdistError, ValueError):
+            return False
+        return not any(finding.severity.rank > Severity.INFO.rank for finding in later)
+
     if sdist.url is None:
         raise SdistError(f"{sdist.filename}: no download URL")
-    data = index.download(sdist.url, sdist.filename)
-    info = inspect_sdist(data, sdist.filename)
-    findings = rules.analyze(
-        info,
-        package=pin.name,
-        version=pin.version,
-        python=target.python,
-        setuptools_versions=shared.get("setuptools"),
-        numpy_versions=shared.get("numpy"),
-        tool_versions={tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES},
-    )
+    findings = analyze(sdist.url, sdist.filename, pin.version)
     if not any(finding.severity.rank > Severity.INFO.rank for finding in findings):
         findings.append(
             Finding(
@@ -227,7 +258,7 @@ def _check_pin(
         )
     upgrade_to = None
     if any(finding.severity.rank > Severity.INFO.rank for finding in findings):
-        upgrade_to = _upgrade(index, pin, target)
+        upgrade_to = _upgrade(index, pin, target, sdist_is_clean)
     return _PinResult(
         builds=1,
         findings=tuple(

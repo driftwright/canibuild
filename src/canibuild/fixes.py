@@ -17,7 +17,7 @@ def _split(constraint: str) -> tuple[str, str]:
     return requirement.name, str(requirement.specifier)
 
 
-def _upgrade_fix(package: str, version: str, tools: Sequence[str]) -> Fix:
+def _upgrade_fix(package: str, version: str, tools: Sequence[str], reason: str) -> Fix:
     lines: list[str] = []
     for tool in tools:
         if tool == "uv":
@@ -34,6 +34,9 @@ def _upgrade_fix(package: str, version: str, tools: Sequence[str]) -> Fix:
         tool="any",
         summary=(
             f"Upgrade {package} to {version}, the first newer release with a wheel for this target"
+            if reason == "wheel"
+            else f"Upgrade {package} to {version}, the first newer release whose sdist "
+            "has none of these problems"
         ),
         snippet="\n".join(lines),
     )
@@ -146,12 +149,13 @@ def fixes_for(
     upgrade_to: str | None,
     tools: Sequence[str],
     lockfile: str = "requirements.txt",
+    upgrade_reason: str = "wheel",
 ) -> tuple[Fix, ...]:
     """Return the fixes to show for one finding, upgrade first when relevant."""
 
     fixes: list[Fix] = []
     if upgrade_to is not None:
-        fixes.append(_upgrade_fix(finding.package, upgrade_to, tools))
+        fixes.append(_upgrade_fix(finding.package, upgrade_to, tools, upgrade_reason))
     if finding.build_constraint is not None:
         fixes.extend(_build_constraint_fixes(finding, finding.build_constraint, tools, lockfile))
     if finding.missing_requirement is not None:

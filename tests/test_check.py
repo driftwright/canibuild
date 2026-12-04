@@ -383,3 +383,30 @@ def test_upgrade_suggests_the_oldest_newer_release_with_a_wheel(tmp_path: Path) 
 
     finding = by_rule(report, "pkg-resources")[0]
     assert finding.fixes[0].summary.startswith("Upgrade old to 1.2,")
+
+
+def test_upgrade_falls_back_to_a_newer_sdist_without_the_problem(tmp_path: Path) -> None:
+    broken = build_sdist({"w-1.0/setup.py": "import pkg_resources\nfrom setuptools import setup\n"})
+    fixed = build_sdist({"w-2.0/setup.py": "from setuptools import setup\nsetup(name='w')\n"})
+    path = write_lock(tmp_path, lock_text(package("w", "1.0", sdist="w-1.0.tar.gz")))
+    releases = {
+        "1.0": [file_record("w-1.0.tar.gz")],
+        "1.5": [file_record("w-1.5.tar.gz")],
+        "2.0": [file_record("w-2.0.tar.gz")],
+    }
+    index = index_for(
+        {
+            f"{BASE}/w/json": release_response(releases),
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/w-1.0.tar.gz": broken,
+            f"{FILES}/w-1.5.tar.gz": broken,
+            f"{FILES}/w-2.0.tar.gz": fixed,
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    upgrade = by_rule(report, "pkg-resources")[0].fixes[0]
+    assert upgrade.summary == (
+        "Upgrade w to 2.0, the first newer release whose sdist has none of these problems"
+    )
