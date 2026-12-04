@@ -130,6 +130,18 @@ class Index:
         releases = self.releases(key)
         if version in releases:
             return releases[version]
+        # "1.26" and "1.26.0" are the same release; PyPI keys it by the uploaded spelling.
+        try:
+            wanted = Version(version)
+        except InvalidVersion:
+            wanted = None
+        if wanted is not None:
+            for key_version, files in releases.items():
+                try:
+                    if Version(key_version) == wanted:
+                        return files
+                except InvalidVersion:
+                    continue
         try:
             data = self._fetch(f"{self._base_url}/{key}/{version}/json")
         except FetchError as exc:

@@ -58,6 +58,7 @@ def _latest(index: Index, pin: Pin, target: Target) -> Version | None:
 
 
 def _upgrade(index: Index, pin: Pin, target: Target) -> str | None:
+    """Return the oldest release newer than the pin that has a wheel for the target."""
     if pin.version is None:
         return None
     try:
@@ -65,14 +66,8 @@ def _upgrade(index: Index, pin: Pin, target: Target) -> str | None:
     except InvalidVersion:
         return None
     tags = target.tags()
-    compatible: list[Version] = []
-    examined = 0
-    for version in index.versions(pin.name):
-        if version <= pinned:
-            continue
-        examined += 1
-        if examined > 30:
-            break
+    newer = sorted(version for version in index.versions(pin.name) if version > pinned)
+    for version in newer[:60]:
         try:
             files = index.release_files(pin.name, str(version))
         except (FetchError, OSError, ValueError):
@@ -83,8 +78,8 @@ def _upgrade(index: Index, pin: Pin, target: Target) -> str | None:
             and wheel_is_compatible(item.filename, tags)
             for item in files
         ):
-            compatible.append(version)
-    return str(min(compatible)) if compatible else None
+            return str(version)
+    return None
 
 
 class _SharedVersions:
@@ -160,6 +155,9 @@ def _check_pin(
             release = index.release_files(pin.name, pin.version)
         return release
 
+    if pin.wheels is None and not release_files():
+        return _PinResult(skipped=(f"{pin.name} {pin.version}: not found on PyPI, not checked",))
+
     if pin.wheels is None:
         wheels = [
             item.filename
@@ -212,6 +210,7 @@ def _check_pin(
         python=target.python,
         setuptools_versions=shared.get("setuptools"),
         numpy_versions=shared.get("numpy"),
+        tool_versions={tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES},
     )
     if not any(finding.severity.rank > Severity.INFO.rank for finding in findings):
         findings.append(
@@ -252,8 +251,15 @@ def _effective_pins(
         if key in seen:
             continue
         seen.add(key)
+        if pin.source in {"editable", "virtual"}:
+            continue  # the project itself
         if pin.source != "registry":
             skipped.append(f"{pin.name}: {pin.source} source, not checked")
+            continue
+        if pin.version is not None and "+" in pin.version:
+            skipped.append(
+                f"{pin.name} {pin.version}: local version from another index, not checked"
+            )
             continue
         if pin.version is not None:
             effective.append((pin, None))
@@ -283,7 +289,7 @@ def _effective_pins(
                     wheels=None,
                     sdist=None,
                 ),
-                f"resolved to latest {version}",
+                f"{pin.name} is not pinned; checked the newest matching release, {version}",
             )
         )
     return effective, skipped, findings

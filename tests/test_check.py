@@ -274,7 +274,7 @@ def test_unpinned_requirement_resolves_to_the_newest_version(tmp_path: Path) -> 
 
     finding = by_rule(report, "builds-from-source")[0]
     assert finding.version == "2.0"
-    assert "resolved to latest 2.0" in finding.evidence
+    assert "resolvedpkg is not pinned; checked the newest matching release, 2.0" in finding.evidence
 
 
 def test_fetch_failure_becomes_a_not_checked_warning(tmp_path: Path) -> None:
@@ -308,3 +308,78 @@ def test_non_registry_pins_are_skipped(tmp_path: Path) -> None:
     report = check(path, TARGET, index_for({}))
 
     assert report.skipped == ["gitpkg: git source, not checked"]
+
+
+def test_short_version_matches_the_release_pypi_lists(tmp_path: Path) -> None:
+    path = write_lock(tmp_path, "shortver==1.26\n", name="requirements.txt")
+    index = index_for(
+        {
+            f"{BASE}/shortver/json": release_response(
+                {
+                    "1.26.0": [
+                        file_record("shortver-1.26.0-py3-none-any.whl", packagetype="bdist_wheel")
+                    ]
+                }
+            ),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert report.checked == 1
+    assert report.findings == []
+
+
+def test_release_missing_from_pypi_is_skipped_not_failed(tmp_path: Path) -> None:
+    path = write_lock(tmp_path, "ghost==1.0\n", name="requirements.txt")
+    index = index_for({f"{BASE}/ghost/json": release_response({})})
+
+    report = check(path, TARGET, index)
+
+    assert report.findings == []
+    assert report.skipped == ["ghost 1.0: not found on PyPI, not checked"]
+
+
+def test_local_versions_are_skipped(tmp_path: Path) -> None:
+    path = write_lock(tmp_path, "torch==2.1.2+cu121\n", name="requirements.txt")
+
+    report = check(path, TARGET, index_for({}))
+
+    assert report.findings == []
+    assert report.skipped == ["torch 2.1.2+cu121: local version from another index, not checked"]
+
+
+def test_the_project_itself_is_not_listed_as_skipped(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text('[[package]]\nname = "myapp"\nversion = "0.1.0"\nsource = { virtual = "." }\n'),
+    )
+
+    report = check(path, TARGET, index_for({}))
+
+    assert report.skipped == []
+
+
+def test_upgrade_suggests_the_oldest_newer_release_with_a_wheel(tmp_path: Path) -> None:
+    setup_py = "import pkg_resources\nfrom setuptools import setup\nsetup(name='old')\n"
+    sdist = build_sdist({"old-1.0/setup.py": setup_py})
+    path = write_lock(tmp_path, lock_text(package("old", "1.0", sdist="old-1.0.tar.gz")))
+    wheel = {"packagetype": "bdist_wheel"}
+    releases = {
+        "1.0": [file_record("old-1.0.tar.gz")],
+        "1.1": [file_record("old-1.1.tar.gz")],
+        "1.2": [file_record("old-1.2-py3-none-any.whl", **wheel)],  # type: ignore[arg-type]
+        "2.0": [file_record("old-2.0-py3-none-any.whl", **wheel)],  # type: ignore[arg-type]
+    }
+    index = index_for(
+        {
+            f"{BASE}/old/json": release_response(releases),
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/old-1.0.tar.gz": sdist,
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    finding = by_rule(report, "pkg-resources")[0]
+    assert finding.fixes[0].summary.startswith("Upgrade old to 1.2,")
