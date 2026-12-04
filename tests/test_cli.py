@@ -193,3 +193,31 @@ def test_python_dash_m_runs() -> None:
 
     assert result.returncode == 0
     assert __version__ in result.stdout
+
+
+def test_target_follows_the_lockfiles_requires_python(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "uv.lock"
+    path.write_text('version = 1\nrequires-python = "==3.9.*"\n')
+    calls = install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main([str(path), "--platform", "linux-x86_64"]) == 0
+
+    target = calls["target"]
+    assert isinstance(target, Target)
+    assert target.python == (3, 9)
+    assert "oldest version allowed by requires-python" in capsys.readouterr().err
+
+
+def test_explicit_python_outside_requires_python_warns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "uv.lock"
+    path.write_text('version = 1\nrequires-python = "==3.9.*"\n')
+    calls = install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main([str(path), "--python", "3.12"]) == 0
+
+    assert calls["target"].python == (3, 12)  # type: ignore[attr-defined]
+    assert "outside this lockfile's requires-python" in capsys.readouterr().err

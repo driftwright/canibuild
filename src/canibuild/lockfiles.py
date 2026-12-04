@@ -65,6 +65,15 @@ def detect_format(path: Path) -> str:
     return "requirements"
 
 
+def requires_python(path: Path) -> str | None:
+    """Return the lockfile's requires-python (uv.lock and pylock.toml), if it has one."""
+    path = Path(path)
+    if detect_format(path) == "requirements":
+        return None
+    value = _load_toml(path).get("requires-python")
+    return value if isinstance(value, str) else None
+
+
 def load(path: Path, env: dict[str, str] | None = None) -> list[Pin]:
     """Read a lockfile, dropping pins that do not apply to ``env`` when given."""
     path = Path(path)

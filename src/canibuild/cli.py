@@ -7,6 +7,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
 from . import __version__, lockfiles
 from .check import check
 from .model import Report, Severity
@@ -61,6 +63,41 @@ def _failed(report: Report, fail_on: str) -> bool:
     return any(finding.severity.rank >= threshold.rank for finding in report.findings)
 
 
+def _within_requires_python(path: Path, target: Target, *, explicit: bool) -> Target:
+    """Keep the target inside the lockfile's requires-python.
+
+    uv only records wheels for the Python versions a project supports, so checking
+    another version would report every compiled package as a source build.
+    """
+    spec_text = lockfiles.requires_python(path)
+    if not spec_text:
+        return target
+    try:
+        spec = SpecifierSet(spec_text)
+    except InvalidSpecifier:
+        return target
+    if spec.contains(target.python_full, prereleases=True):
+        return target
+    if explicit:
+        print(
+            f"canibuild: warning: Python {target.python_full} is outside this lockfile's "
+            f"requires-python ({spec_text})",
+            file=sys.stderr,
+        )
+        return target
+    for minor in range(8, 20):
+        if spec.contains(f"3.{minor}.0", prereleases=True):
+            platform = None if target.platform == "current" else target.platform
+            chosen = Target.parse(f"3.{minor}", platform)
+            print(
+                f"canibuild: checking for Python 3.{minor}, the oldest version allowed by "
+                f"requires-python ({spec_text}); pass --python to choose another",
+                file=sys.stderr,
+            )
+            return chosen
+    return target
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface and return an exit code."""
 
@@ -87,7 +124,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         target = Target.parse(args.python, args.platform)
+        target = _within_requires_python(path, target, explicit=args.python is not None)
     except ValueError as exc:
+        print(f"canibuild: {exc}", file=sys.stderr)
+        return 2
+    except lockfiles.LockfileError as exc:
         print(f"canibuild: {exc}", file=sys.stderr)
         return 2
 
