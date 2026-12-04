@@ -1,0 +1,99 @@
+"""Core data types shared by the lockfile readers, the PyPI client and the rules."""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, field
+
+
+class Severity(str, enum.Enum):
+    """How sure we are that a dependency will fail to build.
+
+    ``ERROR``: the build will fail with the current toolchain.
+    ``WARNING``: the build is likely to fail, or depends on something we cannot see.
+    ``INFO``: the dependency builds from source, with no known problem.
+    """
+
+    ERROR = "error"
+    WARNING = "warning"
+    INFO = "info"
+
+    @property
+    def rank(self) -> int:
+        return {"error": 2, "warning": 1, "info": 0}[self.value]
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """One downloadable file for a pinned release (a wheel or an sdist)."""
+
+    filename: str
+    url: str | None = None
+
+
+@dataclass(frozen=True)
+class Pin:
+    """One pinned dependency read from a lockfile.
+
+    ``wheels`` and ``sdist`` are ``None`` when the lockfile does not list artifacts
+    (requirements.txt); the checker then asks the index. An empty tuple means the
+    lockfile lists artifacts and there are no wheels.
+    ``source`` is ``"registry"`` for index packages; anything else (``"git"``,
+    ``"path"``, ``"url"``, ``"editable"``, ``"virtual"``) is reported but not checked.
+    """
+
+    name: str
+    version: str | None
+    source: str = "registry"
+    wheels: tuple[Artifact, ...] | None = None
+    sdist: Artifact | None = None
+    marker: str | None = None
+    lockfile: str = ""
+    line: int | None = None
+
+    @property
+    def key(self) -> str:
+        """Normalized project name (PEP 503)."""
+        from packaging.utils import canonicalize_name
+
+        return str(canonicalize_name(self.name))
+
+
+@dataclass(frozen=True)
+class Fix:
+    """A concrete way to make a finding go away, for one tool."""
+
+    tool: str  # "pip", "uv", "uv pip", "poetry" or "any"
+    summary: str
+    snippet: str
+
+
+@dataclass(frozen=True)
+class Finding:
+    """Something that will (or may) go wrong when installing one pin."""
+
+    package: str
+    version: str | None
+    severity: Severity
+    rule: str  # stable id, e.g. "pkg-resources", "no-wheel", "missing-build-requires"
+    message: str
+    fixes: tuple[Fix, ...] = ()
+    evidence: tuple[str, ...] = ()  # e.g. "setup.py:3: import pkg_resources"
+
+
+@dataclass
+class Report:
+    """The result of checking one lockfile for one target."""
+
+    lockfile: str
+    target: str
+    checked: int = 0
+    builds_from_source: int = 0
+    skipped: list[str] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+
+    @property
+    def worst(self) -> Severity | None:
+        if not self.findings:
+            return None
+        return max((f.severity for f in self.findings), key=lambda s: s.rank)
