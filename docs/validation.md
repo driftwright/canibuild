@@ -146,6 +146,32 @@ to the rules for optional `#ifdef` branches, included headers and pure-Python bu
 With those, 32 current releases of common C-extension packages, forced to build with
 `--no-binary :all:`, produce no C findings on either target.
 
-Not caught: other reasons a build fails on a new Python. numpy 1.26.4, for example, is
-only reported as building from source on 3.15; whether it compiles there is not
-checked.
+Not caught statically: other reasons a build fails on a new Python. numpy 1.26.4, for
+example, is only reported as building from source; since 0.5.0, `--verify` builds it
+and shows that it builds on 3.15 but fails on 3.14t (see below).
+
+## Command-only branches and source builds (0.5.0)
+
+Run on 2026-12-05.
+
+Skipping setup.py branches a build never takes removed pygame 2.6.1's false Cython and
+msilib findings; `--verify` had shown both as "fails-differently". The 13 lockfiles
+above give exactly the same findings at their ground-truth Python versions as with
+0.4.0, so none of the 10 known build failures is hidden. The setup.py files of 70
+popular sdists (numpy, lxml, psycopg2, pycurl, gevent, Twisted, grpcio, ...) were
+scanned for branches now treated as dead. Each one was checked by hand: commands such
+as `clean`, `test`, `--help`, `manifest`, `bdist_msi` or `--legacy`, and file checks
+that match the sdist (pycurl's generated `src/docstrings.c`, pymssql's missing
+`_mssql.c`, pycryptodome's absent `.separate_namespace`). Only pygame, bitarray (`import
+bitarray` for `test`) and pymssql had imports in those branches.
+
+`--verify` on packages that only lack a wheel for the target:
+
+| Package | 3.15 | 3.14t |
+| --- | --- | --- |
+| cffi 1.17.1 | builds | builds |
+| greenlet 3.3.1 | builds | (has a cp314t wheel) |
+| markupsafe 3.0.2 | builds | builds |
+| msgpack 1.1.0 | builds | fails: `unknown type name '__pyx_vectorcallfunc'` |
+| numpy 1.26.4 | builds | fails: `'PyObject' has no member named 'ob_refcnt'` |
+| PyYAML 6.0.1 | builds (its C extension is optional) | builds |

@@ -9,8 +9,6 @@
   on `sys.argv` for commands other than the build backend's, helpers such as pygame's
   `consume_arg`, and checks for files missing from the sdist. This removes the false
   Cython and msilib findings for pygame 2.6.1.
-- A setup.py import from a directory it adds to `sys.path` (psutil's `_common`) counts
-  as local.
 - CI runs the tests on Python 3.14t and 3.15, and builds an example on both with
   `--verify`.
 
