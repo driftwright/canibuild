@@ -878,3 +878,254 @@ def test_no_binary_direct_wheel_is_an_error(tmp_path: Path) -> None:
     finding = by_rule(report, "no-installable-file")[0]
     assert finding.severity is Severity.ERROR
     assert finding.message == "only a wheel is available, but no-binary applies"
+
+
+def version_info(version: str, urls: list[dict[str, object]], requires_dist: object) -> bytes:
+    return json.dumps(
+        {"info": {"version": version, "requires_dist": requires_dist}, "urls": urls}
+    ).encode()
+
+
+def test_exact_pin_declared_by_a_wheel_package_is_checked(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "xmlmerge",
+                "1.1.4",
+                wheels=["xmlmerge-1.1.4-py3-none-any.whl"],
+                sdist="xmlmerge-1.1.4.tar.gz",
+            )
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/xmlmerge/json": release_response(
+                {
+                    "1.1.4": [
+                        file_record("xmlmerge-1.1.4-py3-none-any.whl", packagetype="bdist_wheel"),
+                        file_record("xmlmerge-1.1.4.tar.gz"),
+                    ]
+                }
+            ),
+            f"{BASE}/xmlmerge/1.1.4/json": version_info(
+                "1.1.4",
+                [],
+                ["pandas (==1.3.4)"],
+            ),
+            f"{BASE}/pandas/json": release_response(
+                {
+                    "1.3.4": [file_record("pandas-1.3.4.tar.gz", requires_python=">=3.7")],
+                    "2.1.1": [
+                        file_record(
+                            "pandas-2.1.1-cp312-cp312-manylinux_2_17_x86_64.whl",
+                            packagetype="bdist_wheel",
+                            requires_python=">=3.9",
+                        )
+                    ],
+                }
+            ),
+            f"{FILES}/pandas-1.3.4.tar.gz": build_sdist(
+                {
+                    "pandas-1.3.4/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\n"
+                        "setup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index, tools=("pip", "uv pip"))
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.package == "pandas"
+    assert finding.version == "1.3.4"
+    assert finding.via == "xmlmerge==1.1.4"
+    assert finding.severity is Severity.ERROR
+    assert any("pinned by xmlmerge==1.1.4 as pandas (==1.3.4)" in item for item in finding.evidence)
+    assert finding.fixes[0].tool == "any"
+    assert "xmlmerge==1.1.4 pins pandas==1.3.4" in finding.fixes[0].summary
+    assert "pandas>=" not in finding.fixes[0].snippet
+    assert report.checked + report.builds_from_source >= 1
+
+
+def test_unpinned_declared_dependency_is_not_followed(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("parent", "1.0", wheels=["parent-1.0-py3-none-any.whl"])),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {"1.0": [file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel")]}
+            ),
+            f"{BASE}/parent/1.0/json": version_info("1.0", [], ["pandas>=1.3.4"]),
+            f"{BASE}/pandas/json": release_response(
+                {"1.3.4": [file_record("pandas-1.3.4.tar.gz")]}
+            ),
+            f"{FILES}/pandas-1.3.4.tar.gz": build_sdist(
+                {
+                    "pandas-1.3.4/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert report.findings == []
+    assert by_rule(report, "pkg-resources") == []
+
+
+def test_declared_pin_already_in_the_lockfile_is_direct(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package("parent", "1.0", wheels=["parent-1.0-py3-none-any.whl"]),
+            package("pandas", "1.3.4", sdist="pandas-1.3.4.tar.gz"),
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {"1.0": [file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel")]}
+            ),
+            f"{BASE}/parent/1.0/json": version_info("1.0", [], ["pandas==1.3.4"]),
+            f"{BASE}/pandas/json": release_response(
+                {"1.3.4": [file_record("pandas-1.3.4.tar.gz")]}
+            ),
+            f"{FILES}/pandas-1.3.4.tar.gz": build_sdist(
+                {
+                    "pandas-1.3.4/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "pandas"
+    assert findings[0].via is None
+    assert all("pinned by" not in item for item in findings[0].evidence)
+
+
+def test_install_requires_in_sdist_is_followed_when_index_omits_requires(
+    tmp_path: Path,
+) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("parent", "1.0", sdist="parent-1.0.tar.gz")),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response({"1.0": [file_record("parent-1.0.tar.gz")]}),
+            f"{FILES}/parent-1.0.tar.gz": build_sdist(
+                {
+                    "parent-1.0/setup.py": (
+                        "from setuptools import setup\n"
+                        'setup(name="parent", install_requires=["child==1.0"])\n'
+                    )
+                }
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "child"
+    assert findings[0].version == "1.0"
+    assert findings[0].via == "parent==1.0"
+    assert any("pinned by parent==1.0 as child==1.0" in item for item in findings[0].evidence)
+
+
+def test_declared_pins_are_not_followed_recursively(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("parent", "1.0", wheels=["parent-1.0-py3-none-any.whl"])),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {"1.0": [file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel")]}
+            ),
+            f"{BASE}/parent/1.0/json": version_info("1.0", [], ["mid==1.0"]),
+            f"{BASE}/mid/json": release_response({"1.0": [file_record("mid-1.0.tar.gz")]}),
+            f"{FILES}/mid-1.0.tar.gz": build_sdist(
+                {
+                    "mid-1.0/setup.py": (
+                        "from setuptools import setup\n"
+                        'setup(name="mid", install_requires=["child==1.0"])\n'
+                    )
+                }
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert by_rule(report, "pkg-resources") == []
+    # mid itself has no build problem, so the one-level pin is silent.
+    assert report.findings == []
+
+
+def test_clean_source_build_for_a_declared_pin_is_not_reported(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("parent", "1.0", wheels=["parent-1.0-py3-none-any.whl"])),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {"1.0": [file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel")]}
+            ),
+            f"{BASE}/parent/1.0/json": version_info("1.0", [], ["child==1.0"]),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {"child-1.0/setup.py": "from setuptools import setup\nsetup()\n"}
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert report.findings == []
+    assert report.builds_from_source == 0
+    assert report.checked == 1

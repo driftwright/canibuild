@@ -13,7 +13,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
-from . import lockfiles, rules
+from . import declared, lockfiles, rules
 from .fixes import fixes_for
 from .model import Artifact, BuildPolicy, Finding, Pin, Report, Severity
 from .pypi import FetchError, FileInfo, Index
@@ -130,6 +130,7 @@ class _PinResult:
     builds: int = 0
     skipped: tuple[str, ...] = ()
     findings: tuple[Finding, ...] = ()
+    declared: tuple[str, ...] = ()
 
 
 def _with_fixes(
@@ -142,37 +143,33 @@ def _with_fixes(
     notes: Sequence[str] = (),
     lockfile: str = "requirements.txt",
     source: str | None = None,
+    via: str | None = None,
 ) -> list[Finding]:
     result: list[Finding] = []
     for finding in findings:
+        if via is not None and finding.severity.rank <= Severity.INFO.rank:
+            continue
         evidence = finding.evidence
         if note is not None:
             evidence = evidence + (note,)
         evidence = evidence + tuple(notes)
-        if finding.severity.rank > Severity.INFO.rank:
+        attached = replace(
+            finding,
+            evidence=evidence,
+            source=source if source is not None else finding.source,
+            via=via if via is not None else finding.via,
+        )
+        if attached.severity.rank > Severity.INFO.rank:
             fixes = fixes_for(
-                finding,
+                attached,
                 upgrade_to=upgrade_to[0] if upgrade_to else None,
                 upgrade_reason=upgrade_to[1] if upgrade_to else "wheel",
                 tools=tools,
                 lockfile=lockfile,
             )
-            result.append(
-                replace(
-                    finding,
-                    evidence=evidence,
-                    fixes=fixes,
-                    source=source if source is not None else finding.source,
-                )
-            )
+            result.append(replace(attached, fixes=fixes))
         else:
-            result.append(
-                replace(
-                    finding,
-                    evidence=evidence,
-                    source=source if source is not None else finding.source,
-                )
-            )
+            result.append(attached)
     return result
 
 
@@ -218,6 +215,7 @@ def _check_pin(
     policy: BuildPolicy,
     note: str | None = None,
     lockfile: str = "requirements.txt",
+    via: str | None = None,
 ) -> _PinResult:
     tags = target.tags()
     release: list[FileInfo] | None = None
@@ -248,6 +246,7 @@ def _check_pin(
                     tools=tools,
                     note=note,
                     lockfile=lockfile,
+                    via=via,
                 )
             )
         )
@@ -296,6 +295,7 @@ def _check_pin(
                     note=note,
                     notes=notes,
                     lockfile=lockfile,
+                    via=via,
                 )
             ),
         )
@@ -327,6 +327,7 @@ def _check_pin(
                     note=note,
                     notes=notes,
                     lockfile=lockfile,
+                    via=via,
                 )
             )
         )
@@ -355,7 +356,18 @@ def _check_pin(
 
     if sdist.url is None:
         raise SdistError(f"{sdist.filename}: no download URL")
-    findings = analyze(sdist.url, sdist.filename, pin.version)
+    info = inspect_sdist(index.download(sdist.url, sdist.filename), sdist.filename)
+    findings = rules.analyze(
+        info,
+        package=pin.name,
+        version=pin.version,
+        python=target.python,
+        setuptools_versions=shared.get("setuptools"),
+        numpy_versions=shared.get("numpy"),
+        tool_versions={tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES},
+        free_threaded=target.free_threaded,
+    )
+    declared_requirements = declared.from_sdist(info)
     problems = any(finding.severity.rank > Severity.INFO.rank for finding in findings)
     if other_abis and not problems:
         findings.append(
@@ -400,8 +412,10 @@ def _check_pin(
                 note=note,
                 notes=notes,
                 lockfile=lockfile,
+                via=via,
             )
         ),
+        declared=declared_requirements,
     )
 
 
@@ -513,6 +527,7 @@ def _check_direct(
         )
 
     assert info is not None
+    declared_requirements = declared.from_sdist(info)
     version = pin.version or (info.commit[:12] if info.commit else None)
     findings = rules.analyze(
         info,
@@ -562,6 +577,7 @@ def _check_direct(
                 source=source,
             )
         ),
+        declared=declared_requirements,
     )
 
 
@@ -624,6 +640,75 @@ def _effective_pins(
     return effective, skipped, findings
 
 
+def _via_label(pin: Pin) -> str:
+    if pin.version:
+        return f"{pin.name}=={pin.version}"
+    if pin.direct is not None:
+        return f"{pin.name} ({pin.direct.describe()})"
+    return pin.name
+
+
+def _requirements_for(pin: Pin, result: _PinResult, index: Index) -> tuple[str, ...]:
+    if result.declared:
+        return result.declared
+    if pin.version is None or pin.direct is not None:
+        return ()
+    try:
+        requires = index.release_requires(pin.name, pin.version)
+    except (FetchError, OSError, ValueError):
+        return ()
+    return requires or ()
+
+
+def _follow_pins(
+    effective: Sequence[tuple[Pin, str | None]],
+    results: Sequence[_PinResult],
+    *,
+    index: Index,
+    target: Target,
+    lockfile: str,
+) -> list[tuple[Pin, str | None, str]]:
+    """Return exact pins declared by packages in the input, one level, not already listed."""
+
+    listed = {pin.key for pin, _ in effective}
+    follow: list[tuple[Pin, str | None, str]] = []
+    seen: set[tuple[str, str]] = set()
+    marker_env = target.marker_env()
+    for (pin, _), result in zip(effective, results, strict=True):
+        via = _via_label(pin)
+        for requirement in _requirements_for(pin, result, index):
+            exact = declared.exact_pin(requirement, marker_env)
+            if exact is None or exact.key in listed:
+                continue
+            identity = (exact.key, exact.version)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            follow.append(
+                (
+                    Pin(
+                        name=exact.name,
+                        version=exact.version,
+                        lockfile=pin.lockfile or lockfile,
+                    ),
+                    f"pinned by {via} as {exact.requirement}",
+                    via,
+                )
+            )
+    return follow
+
+
+def _with_via(result: _PinResult, via: str) -> _PinResult:
+    findings = tuple(
+        replace(finding, via=via)
+        for finding in result.findings
+        if finding.severity.rank > Severity.INFO.rank
+    )
+    if not findings:
+        return _PinResult()
+    return replace(result, findings=findings, declared=())
+
+
 def check(
     path: Path,
     target: Target,
@@ -647,7 +732,7 @@ def check(
     if source_reader is None:
         source_reader = Sources(index, index.cache_dir, base=Path(path).resolve().parent)
 
-    def run(item: tuple[Pin, str | None]) -> _PinResult:
+    def run(item: tuple[Pin, str | None], via: str | None = None) -> _PinResult:
         pin, note = item
         try:
             if pin.direct is not None:
@@ -669,6 +754,7 @@ def check(
                 policy=policy,
                 note=note,
                 lockfile=Path(path).name,
+                via=via,
             )
         except (FetchError, OSError, SdistError, SourceError, ValueError) as exc:
             return _PinResult(
@@ -687,6 +773,22 @@ def check(
     if effective:
         with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
             results = list(pool.map(run, effective))
+
+    follow = _follow_pins(
+        effective,
+        results,
+        index=index,
+        target=target,
+        lockfile=str(path),
+    )
+    if follow:
+
+        def run_follow(item: tuple[Pin, str | None, str]) -> _PinResult:
+            pin, note, via = item
+            return _with_via(run((pin, note), via=via), via)
+
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            results.extend(pool.map(run_follow, follow))
 
     report = Report(
         lockfile=str(path),

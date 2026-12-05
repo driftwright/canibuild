@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Exact pins declared by a package already in the input (`Requires-Dist`,
+  `install_requires`, `[project].dependencies`) are checked too, one level deep.
+  Findings are attributed to the package that declared the pin, so
+  `xmlmerge==1.1.4` surfaces pandas 1.3.4's build failures as coming via xmlmerge.
+  Unpinned ranges and further dependencies are still not followed.
+
+
 ## 0.9.3 (2026-12-05)
 
 - The sdist reader always keeps `setup.py` and `setup.cfg`, even when the

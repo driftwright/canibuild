@@ -218,6 +218,7 @@ class Finding:
     missing_requirement: str | None = None  # e.g. "numpy": adding this to the build fixes it
     verification: Verification | None = None
     source: str | None = None  # installer requirement for a direct source
+    via: str | None = None  # e.g. "xmlmerge==1.1.4" when this pin was declared by that package
 
 
 @dataclass

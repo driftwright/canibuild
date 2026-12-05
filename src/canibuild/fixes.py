@@ -156,7 +156,20 @@ def fixes_for(
 
     fixes: list[Fix] = []
     if upgrade_to is not None:
-        fixes.append(_upgrade_fix(finding.package, upgrade_to, tools, upgrade_reason))
+        if finding.via:
+            version = finding.version or finding.package
+            fixes.append(
+                Fix(
+                    tool="any",
+                    summary=(
+                        f"{finding.package} {upgrade_to} would install cleanly, but "
+                        f"{finding.via} pins {finding.package}=={version}"
+                    ),
+                    snippet="",
+                )
+            )
+        else:
+            fixes.append(_upgrade_fix(finding.package, upgrade_to, tools, upgrade_reason))
     if finding.rule == "no-build":
         fixes.append(
             Fix(

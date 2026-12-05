@@ -97,6 +97,7 @@ class Index:
         self._base_url = base_url.rstrip("/")
         self._lock = threading.Lock()
         self._releases: dict[str, dict[str, list[FileInfo]]] = {}
+        self._requires: dict[tuple[str, str], tuple[str, ...] | None] = {}
 
     @property
     def cache_dir(self) -> Path | None:
@@ -125,6 +126,41 @@ class Index:
                     for version, items in raw.items()
                 }
             self._releases[key] = result
+            return result
+
+    def release_requires(self, name: str, version: str) -> tuple[str, ...] | None:
+        """Return Requires-Dist for one release, or None if the index doesn't say.
+
+        A missing or unreadable per-version document is None, not an error: callers
+        then fall back to metadata already read from an sdist, or follow nothing.
+        An empty tuple means the release is known to declare no dependencies.
+        """
+
+        key = (str(canonicalize_name(name)), version)
+        with self._lock:
+            if key in self._requires:
+                return self._requires[key]
+        result: tuple[str, ...] | None
+        try:
+            data = self._fetch(f"{self._base_url}/{key[0]}/{version}/json")
+        except (FetchError, OSError):
+            result = None
+        else:
+            try:
+                payload = json.loads(data)
+            except (ValueError, TypeError, UnicodeDecodeError):
+                result = None
+            else:
+                info = payload.get("info") if isinstance(payload, dict) else None
+                raw = info.get("requires_dist") if isinstance(info, dict) else None
+                if raw is None:
+                    result = None
+                elif isinstance(raw, list):
+                    result = tuple(str(item) for item in raw)
+                else:
+                    result = ()
+        with self._lock:
+            self._requires[key] = result
             return result
 
     def release_files(self, name: str, version: str) -> list[FileInfo]:

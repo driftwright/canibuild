@@ -133,3 +133,35 @@ def test_default_cache_dir_honours_environment(tmp_path: Path, monkeypatch: obje
     monkeypatch.setenv("CANIBUILD_CACHE_DIR", str(tmp_path))  # type: ignore[attr-defined]
 
     assert default_cache_dir() == tmp_path
+
+
+def test_release_requires_reads_and_memoizes_requires_dist() -> None:
+    fetch = FakeFetcher(
+        {
+            f"{BASE}/xmlmerge/1.1.4/json": json.dumps(
+                {"info": {"requires_dist": ["pandas (==1.3.4)"]}}
+            ).encode(),
+        }
+    )
+    index = Index(fetch=fetch, base_url=BASE)
+
+    assert index.release_requires("XMLMerge", "1.1.4") == ("pandas (==1.3.4)",)
+    assert index.release_requires("xmlmerge", "1.1.4") == ("pandas (==1.3.4)",)
+    assert fetch.calls == [f"{BASE}/xmlmerge/1.1.4/json"]
+
+
+def test_release_requires_none_on_missing_or_unreadable() -> None:
+    fetch = FakeFetcher({f"{BASE}/demo/1.0/json": b"not-json"})
+    index = Index(fetch=fetch, base_url=BASE)
+
+    assert index.release_requires("missing", "1.0") is None
+    assert index.release_requires("demo", "1.0") is None
+
+
+def test_release_requires_empty_tuple_when_no_dependencies() -> None:
+    fetch = FakeFetcher(
+        {f"{BASE}/demo/1.0/json": json.dumps({"info": {"requires_dist": []}}).encode()}
+    )
+    index = Index(fetch=fetch, base_url=BASE)
+
+    assert index.release_requires("demo", "1.0") == ()

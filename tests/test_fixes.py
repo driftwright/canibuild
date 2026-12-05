@@ -193,3 +193,18 @@ def test_free_threading_limited_api_fix() -> None:
         "Python 3.15t, where the limited API works"
     )
     assert result[0].snippet == ""
+
+
+def test_upgrade_fix_for_a_declared_pin_does_not_edit_requirements() -> None:
+    result = fixes_for(
+        finding(via="xmlmerge==1.1.4", package="pandas", version="1.3.4"),
+        upgrade_to="2.1.1",
+        tools=["pip", "uv pip"],
+    )
+
+    assert result[0].tool == "any"
+    assert result[0].summary == (
+        "pandas 2.1.1 would install cleanly, but xmlmerge==1.1.4 pins pandas==1.3.4"
+    )
+    assert result[0].snippet == ""
+    assert all("pandas>=" not in fix.snippet for fix in result)

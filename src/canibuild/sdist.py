@@ -23,7 +23,7 @@ MAX_FILE_SIZE = 512 * 1024
 MAX_FILES = 400
 MAX_PYTHON_DEPTH = 3
 # Always keep these, even when the archive lists them after MAX_FILES other .py files.
-BUILD_METADATA_FILES = ("setup.py", "setup.cfg")
+BUILD_METADATA_FILES = ("setup.py", "setup.cfg", "PKG-INFO", "METADATA")
 MAX_TREE_ENTRIES = 5000
 MAX_C_FILES = 300
 NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".pyx", ".f", ".f90", ".rs", ".cu"}

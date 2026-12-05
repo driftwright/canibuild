@@ -188,6 +188,17 @@ The setuptools version a build would get is worked out from the sdist's own
 none) and the setuptools releases on PyPI, so a package that already caps
 `setuptools<82` isn't flagged.
 
+### Declared pins
+
+Packages already in the input are also checked for exact pins they declare:
+`Requires-Dist` in the index metadata (so a wheel-only package is still read),
+`[project].dependencies`, `install_requires` in `setup.cfg` or `setup.py`, and
+`Requires-Dist` in `PKG-INFO`. `xmlmerge==1.1.4` pins `pandas==1.3.4`; even when
+xmlmerge itself has a wheel, canibuild inspects that pandas release and reports the
+finding as coming via xmlmerge, not as a direct requirement. Unpinned ranges, extras,
+and anything those declared packages themselves depend on are not followed. A lockfile
+still gives the full tree.
+
 ## Fixes
 
 Every finding comes with fixes for the tool that matches your lockfile (`uv.lock` gets
@@ -424,9 +435,10 @@ network access to PyPI.
   that needs a compiler or system library you don't have, isn't caught. The C checks only
   cover the removed 3.15 functions and the limited-API conflict; other free-threading
   problems (thread safety, `Py_mod_gil`) and C files over 512 KiB are not inspected.
-- Requirements files are not resolved: only the packages they list are checked, not their
-  dependencies. Use a lockfile (`uv.lock`, `pylock.toml`, or `pip-compile` output) for the
-  full tree.
+- Requirements files and lockfiles are not resolved: only the packages they list, plus
+  one level of exact pins those packages declare, are checked. Unpinned ranges and deeper
+  dependencies are not followed. Use a lockfile (`uv.lock`, `pylock.toml`, or
+  `pip-compile` output) for the full tree.
 
 ## License
 

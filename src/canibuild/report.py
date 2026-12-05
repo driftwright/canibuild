@@ -13,7 +13,10 @@ _HEADER = ("SEVERITY", "PACKAGE", "VERSION", "RULE", "PROBLEM")
 
 def _label(finding: Finding) -> str:
     version = finding.version or ""
-    return f"{finding.package} {version}".strip()
+    label = f"{finding.package} {version}".strip()
+    if finding.via:
+        label += f" (via {finding.via})"
+    return label
 
 
 def _table(findings: list[Finding]) -> list[str]:
@@ -168,6 +171,7 @@ def render_json(report: Report) -> str:
                 "build_constraint": finding.build_constraint,
                 "missing_requirement": finding.missing_requirement,
                 "source": finding.source,
+                "via": finding.via,
                 "verification": (
                     {
                         "status": finding.verification.status,

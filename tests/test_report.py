@@ -207,3 +207,28 @@ def test_text_shows_the_header_hint() -> None:
     text = render_text(Report(lockfile="uv.lock", target="t", findings=[finding]))
 
     assert "  hint: yaml.h is missing: install libyaml-dev (apt)\n" in text + "\n"
+
+
+def test_via_is_in_the_text_label_and_json() -> None:
+    finding = Finding(
+        package="pandas",
+        version="1.3.4",
+        severity=Severity.ERROR,
+        rule="pkg-resources",
+        message="setup.py imports pkg_resources",
+        evidence=("pinned by xmlmerge==1.1.4 as pandas (==1.3.4)",),
+        via="xmlmerge==1.1.4",
+    )
+    report = Report(
+        lockfile="requirements.txt",
+        target="t",
+        findings=[finding],
+        builds_from_source=1,
+    )
+
+    text = render_text(report)
+    assert "pandas 1.3.4 (via xmlmerge==1.1.4): setup.py imports pkg_resources" in text
+    assert "  note: pinned by xmlmerge==1.1.4 as pandas (==1.3.4)" in text
+
+    payload = json.loads(render_json(report))
+    assert payload["findings"][0]["via"] == "xmlmerge==1.1.4"
