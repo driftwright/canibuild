@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from canibuild.declared import exact_pin, exact_pins, from_sdist
+from canibuild.declared import exact_pin, exact_pins, from_sdist, from_wheel
 from canibuild.sdist import inspect_sdist
+from conftest import make_zip
 
 Builder = Callable[[dict[str, str]], tuple[bytes, str]]
 
@@ -157,3 +158,55 @@ def test_empty_project_dependencies_do_not_fall_through_to_setup_py(
         },
     )
     assert from_sdist(info) == ()
+
+
+def _wheel(
+    *,
+    name: str = "parent",
+    version: str = "1.0",
+    requires: list[str] | None = None,
+    metadata: str | None = None,
+    extra: dict[str, str] | None = None,
+) -> bytes:
+    if metadata is None:
+        lines = [
+            "Metadata-Version: 2.1",
+            f"Name: {name}",
+            f"Version: {version}",
+        ]
+        if requires is not None:
+            lines.extend(f"Requires-Dist: {item}" for item in requires)
+        metadata = "\n".join(lines) + "\n"
+    files = {
+        f"{name}-{version}.dist-info/METADATA": metadata,
+        f"{name}-{version}.dist-info/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+        f"{name}/__init__.py": "",
+    }
+    if extra:
+        files.update(extra)
+    return make_zip(files)
+
+
+def test_from_wheel_reads_requires_dist() -> None:
+    data = _wheel(requires=["pandas (==1.3.4)", 'pytest; extra == "test"'])
+    assert from_wheel(data) == ("pandas (==1.3.4)", 'pytest; extra == "test"')
+
+
+def test_from_wheel_empty_requires_dist_is_empty() -> None:
+    data = _wheel(metadata=("Metadata-Version: 2.1\nName: parent\nVersion: 1.0\nRequires-Dist:\n"))
+    assert from_wheel(data) == ()
+
+
+def test_from_wheel_without_requires_dist_is_missing() -> None:
+    assert from_wheel(_wheel()) is None
+
+
+def test_from_wheel_without_metadata_is_missing() -> None:
+    data = make_zip({"parent/__init__.py": ""})
+    assert from_wheel(data) is None
+
+
+def test_from_wheel_rejects_corrupt_bytes() -> None:
+    assert from_wheel(b"not a wheel") is None

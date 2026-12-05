@@ -14,7 +14,7 @@ from canibuild.check import check
 from canibuild.model import BuildPolicy, Severity
 from canibuild.pypi import FetchError, Index
 from canibuild.target import Target
-from conftest import make_tar_gz
+from conftest import make_tar_gz, make_zip
 
 BASE = "https://example.test/pypi"
 FILES = "https://files.test"
@@ -101,6 +101,33 @@ def lock_text(*packages: str) -> str:
 
 def build_sdist(files: dict[str, str]) -> bytes:
     return make_tar_gz(files)
+
+
+def build_wheel(
+    name: str,
+    version: str,
+    requires: list[str] | None = None,
+    *,
+    metadata: str | None = None,
+) -> bytes:
+    if metadata is None:
+        lines = [
+            "Metadata-Version: 2.1",
+            f"Name: {name}",
+            f"Version: {version}",
+        ]
+        if requires is not None:
+            lines.extend(f"Requires-Dist: {item}" for item in requires)
+        metadata = "\n".join(lines) + "\n"
+    return make_zip(
+        {
+            f"{name}-{version}.dist-info/METADATA": metadata,
+            f"{name}-{version}.dist-info/WHEEL": (
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+            ),
+            f"{name}/__init__.py": "",
+        }
+    )
 
 
 def by_rule(report: object, rule: str) -> list:
@@ -1063,6 +1090,202 @@ def test_install_requires_in_sdist_is_followed_when_index_omits_requires(
     assert findings[0].version == "1.0"
     assert findings[0].via == "parent==1.0"
     assert any("pinned by parent==1.0 as child==1.0" in item for item in findings[0].evidence)
+
+
+def test_wheel_metadata_pin_is_checked_when_index_omits_requires(tmp_path: Path) -> None:
+    """A compatible wheel whose index omits Requires-Dist is still read for pins.
+
+    The pin lives only in the wheel METADATA, so opening the sdist would miss it.
+    """
+
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "parent",
+                "1.0",
+                wheels=["parent-1.0-py3-none-any.whl"],
+                sdist="parent-1.0.tar.gz",
+            )
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {
+                    "1.0": [
+                        file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel"),
+                        file_record("parent-1.0.tar.gz"),
+                    ]
+                }
+            ),
+            f"{FILES}/parent-1.0-py3-none-any.whl": build_wheel(
+                "parent", "1.0", requires=["child==1.0"]
+            ),
+            f"{FILES}/parent-1.0.tar.gz": build_sdist(
+                {
+                    "parent-1.0/setup.py": (
+                        "from setuptools import setup\nsetup(name='parent', version='1.0')\n"
+                    )
+                }
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "child"
+    assert findings[0].version == "1.0"
+    assert findings[0].via == "parent==1.0"
+    assert any("pinned by parent==1.0 as child==1.0" in item for item in findings[0].evidence)
+    assert f"{FILES}/parent-1.0-py3-none-any.whl" in index._fetch.calls
+    assert f"{FILES}/parent-1.0.tar.gz" not in index._fetch.calls
+
+
+def test_wheel_only_package_pin_is_checked_when_index_omits_requires(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("parent", "1.0", wheels=["parent-1.0-py3-none-any.whl"])),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {"1.0": [file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel")]}
+            ),
+            f"{FILES}/parent-1.0-py3-none-any.whl": build_wheel(
+                "parent", "1.0", requires=["child==1.0"]
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "child"
+    assert findings[0].via == "parent==1.0"
+
+
+def test_index_requires_are_used_without_opening_the_wheel(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("parent", "1.0", wheels=["parent-1.0-py3-none-any.whl"])),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {"1.0": [file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel")]}
+            ),
+            f"{BASE}/parent/1.0/json": version_info("1.0", [], ["child==1.0"]),
+            f"{FILES}/parent-1.0-py3-none-any.whl": build_wheel(
+                "parent", "1.0", requires=["other==1.0"]
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/other/json": release_response({"1.0": [file_record("other-1.0.tar.gz")]}),
+            f"{FILES}/other-1.0.tar.gz": build_sdist(
+                {
+                    "other-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "child"
+    assert findings[0].via == "parent==1.0"
+    assert f"{FILES}/parent-1.0-py3-none-any.whl" not in index._fetch.calls
+    assert f"{FILES}/other-1.0.tar.gz" not in index._fetch.calls
+
+
+def test_sdist_pin_is_used_when_wheel_metadata_omits_requires(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "parent",
+                "1.0",
+                wheels=["parent-1.0-py3-none-any.whl"],
+                sdist="parent-1.0.tar.gz",
+            )
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {
+                    "1.0": [
+                        file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel"),
+                        file_record("parent-1.0.tar.gz"),
+                    ]
+                }
+            ),
+            f"{FILES}/parent-1.0-py3-none-any.whl": build_wheel("parent", "1.0"),
+            f"{FILES}/parent-1.0.tar.gz": build_sdist(
+                {
+                    "parent-1.0/setup.py": (
+                        "from setuptools import setup\n"
+                        'setup(name="parent", install_requires=["child==1.0"])\n'
+                    )
+                }
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "child"
+    assert findings[0].via == "parent==1.0"
+    assert f"{FILES}/parent-1.0-py3-none-any.whl" in index._fetch.calls
+    assert f"{FILES}/parent-1.0.tar.gz" in index._fetch.calls
 
 
 def test_declared_pins_are_not_followed_recursively(tmp_path: Path) -> None:

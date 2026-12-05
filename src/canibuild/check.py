@@ -130,7 +130,7 @@ class _PinResult:
     builds: int = 0
     skipped: tuple[str, ...] = ()
     findings: tuple[Finding, ...] = ()
-    declared: tuple[str, ...] = ()
+    declared: tuple[str, ...] | None = None
 
 
 def _with_fixes(
@@ -265,7 +265,11 @@ def _check_pin(
             wheels = [artifact.filename for artifact in pin.wheels]
 
         if any(wheel_is_compatible(filename, tags) for filename in wheels):
-            return _PinResult(checked=1)
+            files = None if pin.wheels is not None else release_files()
+            return _PinResult(
+                checked=1,
+                declared=_declared_requirements(pin, index, target, files=files),
+            )
         other_abis = _binary_abis(wheels, target)
     else:
         other_abis = []
@@ -638,6 +642,103 @@ def _effective_pins(
             )
         )
     return effective, skipped, findings
+
+
+def _compatible_wheel(
+    pin: Pin,
+    index: Index,
+    target: Target,
+    files: Sequence[FileInfo] | None = None,
+) -> tuple[str, str] | None:
+    """Return the filename and URL of a wheel that matches *target*, if any."""
+
+    tags = target.tags()
+    if pin.wheels is not None:
+        for artifact in pin.wheels:
+            if artifact.url and wheel_is_compatible(artifact.filename, tags):
+                return artifact.filename, artifact.url
+        return None
+    if pin.version is None:
+        return None
+    if files is None:
+        files = index.release_files(pin.name, pin.version)
+    for item in files:
+        if (
+            item.packagetype == "bdist_wheel"
+            and not item.yanked
+            and item.url
+            and wheel_is_compatible(item.filename, tags)
+        ):
+            return item.filename, item.url
+    return None
+
+
+def _sdist_artifact(
+    pin: Pin,
+    index: Index,
+    files: Sequence[FileInfo] | None = None,
+) -> tuple[str, str] | None:
+    """Return the filename and URL of the release's sdist, if any."""
+
+    if pin.sdist is not None:
+        if pin.sdist.url:
+            return pin.sdist.filename, pin.sdist.url
+        return None
+    if pin.version is None:
+        return None
+    if files is None:
+        files = index.release_files(pin.name, pin.version)
+    for item in files:
+        if item.packagetype == "sdist" and not item.yanked and item.url:
+            return item.filename, item.url
+    return None
+
+
+def _declared_from_artifacts(
+    pin: Pin,
+    index: Index,
+    target: Target,
+    files: Sequence[FileInfo] | None = None,
+) -> tuple[str, ...]:
+    """Read declared requirements from the chosen wheel, then the sdist."""
+
+    wheel = _compatible_wheel(pin, index, target, files)
+    if wheel is not None:
+        filename, url = wheel
+        try:
+            requires = declared.from_wheel(index.download(url, filename))
+        except (FetchError, OSError, ValueError):
+            requires = None
+        if requires is not None:
+            return requires
+    sdist = _sdist_artifact(pin, index, files)
+    if sdist is None:
+        return ()
+    filename, url = sdist
+    try:
+        info = inspect_sdist(index.download(url, filename), filename)
+    except (FetchError, OSError, SdistError, ValueError):
+        return ()
+    return declared.from_sdist(info)
+
+
+def _declared_requirements(
+    pin: Pin,
+    index: Index,
+    target: Target,
+    files: Sequence[FileInfo] | None = None,
+) -> tuple[str, ...]:
+    """Return declared requirements: index, then the chosen artifact."""
+
+    if pin.version is None:
+        return ()
+    try:
+        requires = index.release_requires(pin.name, pin.version)
+    except (FetchError, OSError, ValueError):
+        requires = None
+    if requires is not None:
+        return requires
+    return _declared_from_artifacts(pin, index, target, files)
 
 
 def _via_label(pin: Pin) -> str:

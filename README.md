@@ -190,14 +190,14 @@ none) and the setuptools releases on PyPI, so a package that already caps
 
 ### Declared pins
 
-Packages already in the input are also checked for exact pins they declare:
-`Requires-Dist` in the index metadata (so a wheel-only package is still read),
-`[project].dependencies`, `install_requires` in `setup.cfg` or `setup.py`, and
-`Requires-Dist` in `PKG-INFO`. `xmlmerge==1.1.4` pins `pandas==1.3.4`; even when
-xmlmerge itself has a wheel, canibuild inspects that pandas release and reports the
-finding as coming via xmlmerge, not as a direct requirement. Unpinned ranges, extras,
-and anything those declared packages themselves depend on are not followed. A lockfile
-still gives the full tree.
+Packages already in the input are also checked for exact pins they declare.
+`Requires-Dist` is taken from the index when it has it, otherwise from the chosen
+wheel's METADATA, and only then from the sdist (`PKG-INFO`, `[project].dependencies`,
+or `install_requires` in `setup.cfg` or `setup.py`). `xmlmerge==1.1.4` pins
+`pandas==1.3.4`; even when xmlmerge itself has a wheel, canibuild inspects that
+pandas release and reports the finding as coming via xmlmerge, not as a direct
+requirement. Unpinned ranges, extras, and anything those declared packages themselves
+depend on are not followed. A lockfile still gives the full tree.
 
 ## Fixes
 

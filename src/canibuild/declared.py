@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import ast
 import configparser
+import io
 import re
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -16,7 +18,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from .sdist import SdistInfo
+from .sdist import MAX_FILE_SIZE, SdistInfo
 
 
 @dataclass(frozen=True)
@@ -227,3 +229,40 @@ def from_sdist(info: SdistInfo) -> tuple[str, ...]:
         if parsed is not None:
             return parsed
     return ()
+
+
+def _wheel_metadata(data: bytes) -> str | None:
+    """Return the wheel's METADATA text, or None when it cannot be read."""
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return None
+    try:
+        names: list[str] = []
+        for item in archive.infolist():
+            path = item.filename.replace("\\", "/")
+            parts = [part for part in path.split("/") if part]
+            if ".." in parts or len(parts) != 2:
+                continue
+            if parts[0].endswith(".dist-info") and parts[1] == "METADATA":
+                if item.file_size > MAX_FILE_SIZE:
+                    return None
+                names.append(item.filename)
+        if not names:
+            return None
+        try:
+            return archive.read(names[0]).decode("utf-8", errors="replace")
+        except (KeyError, OSError, RuntimeError, ValueError, UnicodeDecodeError):
+            return None
+    finally:
+        archive.close()
+
+
+def from_wheel(data: bytes) -> tuple[str, ...] | None:
+    """Return Requires-Dist from a wheel's METADATA, or None if it is missing."""
+
+    text = _wheel_metadata(data)
+    if text is None:
+        return None
+    return _metadata_requires(text)
