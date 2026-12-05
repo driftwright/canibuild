@@ -753,3 +753,21 @@ def test_cargo_build_script_failure_includes_its_own_error() -> None:
             "Python version (3.15) is newer than PyO3's maximum supported version (3.14)"
         )[:200]
     )
+
+
+def test_fails_differently_shows_the_compiler_error_not_the_command_line() -> None:
+    log = (
+        "      asyncpg/pgproto/pgproto.c:1667:39: error: implicit declaration of function "
+        "'_PyInterpreterState_GetConfig'\n"
+        "      error: command '/usr/bin/cc' failed with exit code 1\n"
+    )
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, log)])
+
+    result = verify(
+        sample(make_finding("pkg-resources")), target(), runner=runner, uv="/usr/bin/uv"
+    )
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails-differently"
+    assert verification.detail.startswith("asyncpg/pgproto/pgproto.c:1667:39: error: implicit")

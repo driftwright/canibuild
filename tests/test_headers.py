@@ -102,3 +102,11 @@ def test_pillow_required_dependency() -> None:
         "libjpeg is missing: install libjpeg-dev (apt), libjpeg-turbo-devel (dnf) "
         "or libjpeg-turbo-dev (apk)"
     )
+
+
+def test_compiler_killed_for_memory() -> None:
+    output = "c++: fatal error: Killed signal terminated program cc1plus\ncompilation terminated."
+    assert header_hint(output, "linux") == (
+        "the compiler was killed, usually for lack of memory: try a lower --verify-jobs"
+    )
+    assert header_hint(output, "win32").startswith("the compiler was killed")

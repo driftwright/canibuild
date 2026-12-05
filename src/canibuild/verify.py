@@ -255,7 +255,7 @@ def _classify(finding: Finding, result: RunResult, timeout: float) -> Verificati
     for line in result.output.splitlines():
         if any(text in line for text in expected):
             return Verification("confirmed", line.strip()[:200])
-    return Verification("fails-differently", _error_line(result.output))
+    return Verification("fails-differently", _first_error_line(result.output))
 
 
 def _venv_python(venv: Path) -> Path:

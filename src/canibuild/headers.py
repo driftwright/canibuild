@@ -105,6 +105,17 @@ _MESSAGES = [
 ]
 
 
+# Plain advice for messages that name no package.
+_NOTES = [
+    (
+        re.compile(
+            r"(?:cc1|cc1plus|c\+\+|gcc|g\+\+): fatal error: Killed signal terminated program"
+        ),
+        "the compiler was killed, usually for lack of memory: try a lower --verify-jobs",
+    ),
+]
+
+
 def _install(what: str, package: SystemPackage, platform: str) -> str:
     if platform == "darwin":
         note = f" {package.brew_note}" if package.brew_note else ""
@@ -134,4 +145,5 @@ def header_hint(output: str, platform: str | None = None) -> str:
     for pattern, what, package in _MESSAGES:
         if pattern.search(output):
             hints.append(_install(what, package, platform))
+    hints.extend(note for pattern, note in _NOTES if pattern.search(output))
     return "; ".join(hint for hint in hints if hint)
