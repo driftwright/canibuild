@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.6 (2026-12-05)
+
 - `poetry.lock` is a first-class input, alongside `uv.lock`, `pylock.toml` and
   requirements files. Lock versions 1.x and 2.x are supported. Git, directory,
   file and URL sources, package markers (including 2.1 per-group marker tables)
