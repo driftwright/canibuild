@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.4 (2026-12-05)
+
 - Exact pins declared by a package already in the input (`Requires-Dist`,
   `install_requires`, `[project].dependencies`) are checked too, one level deep.
   Findings are attributed to the package that declared the pin, so
