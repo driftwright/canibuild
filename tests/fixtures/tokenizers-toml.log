@@ -1,0 +1,8 @@
+DEBUG Creating build environment for: tokenizers==0.15.2
+error: Failed to download and build `tokenizers==0.15.2`
+  cause: Failed to parse: /tmp/.tmpDnUHiW/sdists-v10/pypi/tokenizers/0.15.2/Wq50t2XsGNPl-MaM/src/pyproject.toml
+  cause: TOML parse error at line 1, column 1
+           |
+         1 | [project]
+           | ^^^^^^^^^
+         `pyproject.toml` is using the `[project]` table, but the required `project.version` field is neither set nor present in the `project.dynamic` list

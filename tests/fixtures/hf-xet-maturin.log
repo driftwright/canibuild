@@ -1,0 +1,15 @@
+DEBUG Running `maturin pep517 build-wheel -i /tmp/.tmp4rU0DN/builds-v0/.tmp3kt99c/bin/python --compatibility off`
+DEBUG 💥 maturin failed
+DEBUG   Caused by: python-source is set to `/tmp/.tmp4rU0DN/sdists-v10/pypi/hf-xet/1.1.2/C8cyh2-Qx2ToSwD-/src/hf_xet/python`, but the python module at `/tmp/.tmp4rU0DN/sdists-v10/pypi/hf-xet/1.1.2/C8cyh2-Qx2ToSwD-/src/hf_xet/python/hf_xet` does not exist. Either create the Python module or remove the `python-source` setting from pyproject.toml.
+DEBUG Error: command ['maturin', 'pep517', 'build-wheel', '-i', '/tmp/.tmp4rU0DN/builds-v0/.tmp3kt99c/bin/python', '--compatibility', 'off'] returned non-zero exit status 1
+error: Failed to build `hf-xet==1.1.2`
+  cause: The build backend returned an error
+  cause: Call to `maturin.build_wheel` failed (exit status: 1)
+
+         [stdout]
+         Running `maturin pep517 build-wheel -i /tmp/.tmp4rU0DN/builds-v0/.tmp3kt99c/bin/python --compatibility off`
+
+         [stderr]
+         💥 maturin failed
+           Caused by: python-source is set to `/tmp/.tmp4rU0DN/sdists-v10/pypi/hf-xet/1.1.2/C8cyh2-Qx2ToSwD-/src/hf_xet/python`, but the python module at `/tmp/.tmp4rU0DN/sdists-v10/pypi/hf-xet/1.1.2/C8cyh2-Qx2ToSwD-/src/hf_xet/python/hf_xet` does not exist. Either create the Python module or remove the `python-source` setting from pyproject.toml.
+         Error: command ['maturin', 'pep517', 'build-wheel', '-i', '/tmp/.tmp4rU0DN/builds-v0/.tmp3kt99c/bin/python', '--compatibility', 'off'] returned non-zero exit status 1

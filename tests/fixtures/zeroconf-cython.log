@@ -1,0 +1,10 @@
+DEBUG Error compiling Cython file:
+DEBUG ------------------------------------------------------------
+DEBUG     def async_mark_unique_records_older_than_1s_to_expire(
+DEBUG     ^
+DEBUG ------------------------------------------------------------
+DEBUG src/zeroconf/_cache.py:325:4: Signature not compatible with previous declaration
+DEBUG [ 1/18] Cythonizing src/zeroconf/_cache.py
+DEBUG running build_py
+DEBUG copying src/zeroconf/_cache.py -> build/lib/zeroconf
+DEBUG Built `zeroconf==0.149.16` into `zeroconf-0.149.16-cp315-cp315-linux_x86_64.whl`

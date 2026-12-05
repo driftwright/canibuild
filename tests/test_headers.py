@@ -110,3 +110,15 @@ def test_compiler_killed_for_memory() -> None:
         "the compiler was killed, usually for lack of memory: try a lower --verify-jobs"
     )
     assert header_hint(output, "win32").startswith("the compiler was killed")
+
+
+def test_libavformat_pkgconfig_hint() -> None:
+    output = (
+        "Package libavformat was not found in the pkg-config search path.\n"
+        "pkg-config could not find libraries ['avformat', 'avcodec']\n"
+    )
+    assert header_hint(output, "linux") == (
+        "libavformat is missing: install libavformat-dev (apt), ffmpeg-devel (dnf) "
+        "or ffmpeg-dev (apk)"
+    )
+    assert header_hint(output, "darwin") == "libavformat is missing: brew install ffmpeg"

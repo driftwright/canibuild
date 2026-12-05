@@ -1,0 +1,14 @@
+DEBUG Package libavformat was not found in the pkg-config search path.
+DEBUG Perhaps you should add the directory containing `libavformat.pc'
+DEBUG to the PKG_CONFIG_PATH environment variable
+DEBUG pkg-config could not find libraries ['avformat', 'avcodec', 'avdevice', 'avutil', 'avfilter', 'swscale', 'swresample']
+error: Failed to build `av==13.1.0`
+  cause: The build backend returned an error
+  cause: Call to `setuptools.build_meta:__legacy__.get_requires_for_build_wheel` failed (exit status: 1)
+
+         [stdout]
+         pkg-config could not find libraries ['avformat', 'avcodec', 'avdevice', 'avutil', 'avfilter', 'swscale', 'swresample']
+
+         [stderr]
+         Package libavformat was not found in the pkg-config search path.
+hint: Build failures usually indicate a problem with the package or the build environment

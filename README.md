@@ -246,13 +246,13 @@ Each finding gets one of these results:
 | Result | Meaning |
 | --- | --- |
 | `confirmed` | The build failed with the error the finding predicts. |
-| `fails-differently` | The build failed, but not with that error. The last error line is shown. |
+| `fails-differently` | The build failed, but not with that error. The first real compiler, pkg-config, Cargo or backend error is shown, not uv's 'Failed to build' summary. |
 | `refuted` | The build succeeded. The finding no longer counts toward `--fail-on`. |
 | `timeout` | No result within `--verify-timeout` seconds (default 900). |
 | `skipped` | uv isn't installed, the target platform isn't this machine (the detail names both), or uv couldn't create an environment for the target Python. |
 | `builds` | For `no-wheel-for-python`: the sdist built on the target Python. It stays a warning, since the install still needs a compiler. |
-| `builds-without-extension` | For `no-wheel-for-python`: the build finished, but compiled modules are missing. canibuild compares the installed files with the release's closest wheel for this machine (same platform, newest CPython) and lists the extension modules the build left out; with no such wheel, it reports a build that installed no compiled modules at all. The build's reason is shown when it printed one, such as a missing header followed by "falling back to pure Python". |
-| `fails` | For `no-wheel-for-python`: the source build failed; the first error it printed is shown, and the finding becomes an error. |
+| `builds-without-extension` | For `no-wheel-for-python`: the build finished, but compiled modules are missing. canibuild compares the installed files with the release's closest wheel for this machine (same platform, newest CPython) and lists the extension modules the build left out; with no such wheel, it reports a build that installed no compiled modules at all. The build's reason is shown when it printed one, such as a missing header followed by "falling back to pure Python", or a Cython compile error the package ignored before installing the pure-Python modules. |
+| `fails` | For `no-wheel-for-python`: the source build failed; the first real error it printed is shown (a compiler or pkg-config line, a TOML parse error, or maturin/Cargo's own reason), not uv's 'Failed to build' summary, and the finding becomes an error. |
 
 For example, msgpack 1.1.0 and numpy 1.26.4 build from source on 3.15 but fail on
 free-threaded 3.14t (`unknown type name '__pyx_vectorcallfunc'` and `'PyObject' has no

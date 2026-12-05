@@ -38,6 +38,25 @@ _UNSUCCESSFUL = {"confirmed", "fails-differently", "fails", "builds-without-exte
 # uv's own summary lines, which come before the backend's output.
 _UV_WRAPPER = re.compile(r"^\s*(?:error: Failed to (?:build|download)|cause:|hint:|help:|×|╰─▶)")
 _SETUPTOOLS_COMMAND_ERROR = re.compile(r"^\s*error: [Cc]ommand\b")
+# The command line that ran, not the reason it failed (maturin, setuptools, cc).
+_COMMAND_EXIT = re.compile(
+    r"(?:Error|error): command .+?(?:returned non-zero exit status|failed with exit code)",
+    re.IGNORECASE,
+)
+_UV_FAILED_BUILD = re.compile(r"error: Failed to (?:download and )?build\b")
+_CAUSE_LINE = re.compile(r"^\s*cause:\s+(.*)$", re.IGNORECASE)
+_GENERIC_CAUSE = re.compile(
+    r"^(?:The build backend returned an error|"
+    r"Call to `.+` failed \(exit status: \d+\))$"
+)
+_STDOUT_HDR = re.compile(r"^\s*\[stdout\]\s*$")
+_STDERR_HDR = re.compile(r"^\s*\[stderr\]\s*$")
+_CAUSED_BY = re.compile(r"^\s*Caused by:\s+(.*)$")
+_CYTHON_COMPILE = re.compile(r"Error compiling Cython file:")
+_CYTHON_DIAG = re.compile(r"^(\S+\.(?:py|pyx|pxd):\d+:\d+:\s+.+)$")
+# uv's short-lived sdist unpack path, which otherwise fills the 200-character detail.
+_UV_SDIST_DIR = re.compile(r"/tmp/\.tmp[A-Za-z0-9_-]+/sdists-v\d+/pypi/[^/]+/[^/]+/[^/]+/src/")
+_UV_TMP = re.compile(r"/tmp/\.tmp[A-Za-z0-9_-]+/")
 _EXPECTED_TEXT = {
     "pkg-resources": ("No module named 'pkg_resources'",),
     "build-tool-needs-pkg-resources": ("No module named 'pkg_resources'",),
@@ -119,12 +138,34 @@ def _last_line(output: str) -> str:
     return ""
 
 
+def _shorten_build_paths(text: str) -> str:
+    """Drop uv's temporary sdist directories so the reason fits in the detail."""
+    text = _UV_SDIST_DIR.sub("", text)
+    return _UV_TMP.sub("/tmp/.../", text)
+
+
+def _clip(text: str) -> str:
+    return _shorten_build_paths(text).strip()[:200]
+
+
+def _is_wrapper(line: str) -> bool:
+    return bool(
+        _UV_WRAPPER.match(line)
+        or _SETUPTOOLS_COMMAND_ERROR.match(line)
+        or _COMMAND_EXIT.search(line)
+    )
+
+
 def _error_line(output: str) -> str:
-    lines = output.splitlines()
+    lines = _backend_lines(output)
     for line in reversed(lines):
-        if re.search(r"(Error|error):", line):
-            return line.strip()[:200]
-    return _last_line(output)[:200]
+        if not line.strip() or _is_wrapper(line):
+            continue
+        if re.search(r"(Error|error):", line) or _CAUSED_BY.match(line):
+            caused = _CAUSED_BY.match(line)
+            text = caused.group(1) if caused else line.strip()
+            return _clip(text)
+    return _clip(_last_line(output))
 
 
 def _backend_lines(output: str) -> list[str]:
@@ -132,30 +173,126 @@ def _backend_lines(output: str) -> list[str]:
     return [re.sub(r"^\s*DEBUG(?:\s+|$)", "", line) for line in output.splitlines()]
 
 
+def _cause_sentence(lines: list[str], start: int) -> tuple[str, int]:
+    """A prose line under a uv ``cause:`` entry, such as a TOML parse reason."""
+    sentence = ""
+    index = start
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if not stripped:
+            index += 1
+            continue
+        # uv's cause explanations are indented; a flush-left line ends the block.
+        if lines[index][:1] not in {" ", "\t"}:
+            break
+        if (
+            _CAUSE_LINE.match(lines[index])
+            or _STDOUT_HDR.match(stripped)
+            or _STDERR_HDR.match(stripped)
+            or stripped.startswith("hint:")
+            or _UV_FAILED_BUILD.search(stripped)
+        ):
+            break
+        if re.search(r"[A-Za-z]{4,}", stripped) and not re.fullmatch(
+            r"[|`^~\-\s\d\[\]]+", stripped
+        ):
+            sentence = stripped
+        index += 1
+    return sentence, index
+
+
+def _uv_failure_detail(lines: list[str], start: int) -> str | None:
+    """The specific reason after uv's 'Failed to build' or 'Failed to download and build'."""
+    causes: list[str] = []
+    stdio: list[str] = []
+    section: str | None = None
+    index = start + 1
+    while index < len(lines):
+        raw = lines[index]
+        stripped = raw.strip()
+        if not stripped:
+            index += 1
+            continue
+        if stripped.startswith("hint:") or (
+            _UV_FAILED_BUILD.search(stripped) and index > start + 1
+        ):
+            break
+        cause = _CAUSE_LINE.match(raw)
+        if cause is not None and section is None:
+            text = cause.group(1).strip()
+            extra, index = _cause_sentence(lines, index + 1)
+            causes.append(f"{text}: {extra}" if extra else text)
+            continue
+        if _STDOUT_HDR.match(stripped):
+            section = "out"
+            index += 1
+            continue
+        if _STDERR_HDR.match(stripped):
+            section = "err"
+            index += 1
+            continue
+        if section is not None:
+            stdio.append(stripped)
+        index += 1
+    for line in stdio:
+        if _is_wrapper(line) or "maturin failed" in line:
+            continue
+        caused = _CAUSED_BY.match(line)
+        if caused:
+            return _clip(caused.group(1))
+        if line:
+            return _clip(line)
+    for reason in reversed(causes):
+        head = reason.split(":", 1)[0]
+        if not _GENERIC_CAUSE.match(reason) and not _GENERIC_CAUSE.match(head):
+            return _clip(reason)
+    return None
+
+
+def _follow_up_error(lines: list[str], start: int) -> str | None:
+    """A later 'error:' or 'Caused by:' under a Cargo or maturin failure."""
+    for rest in lines[start + 1 : start + 60]:
+        if _is_wrapper(rest) or "failed to run custom build command" in rest:
+            continue
+        caused = _CAUSED_BY.match(rest)
+        if caused:
+            return _clip(caused.group(1))
+        found = re.match(r"\s*error: (.+)", rest)
+        if found:
+            return found.group(1).strip()
+    return None
+
+
 def _first_error_line(output: str) -> str:
     """The first error the build printed, such as the compiler's, not uv's summary."""
     lines = _backend_lines(output)
     for index, line in enumerate(lines):
-        if _UV_WRAPPER.match(line) or _SETUPTOOLS_COMMAND_ERROR.match(line):
+        if _UV_FAILED_BUILD.search(line):
+            detail = _uv_failure_detail(lines, index)
+            if detail:
+                return detail
+            continue
+        if _is_wrapper(line):
+            continue
+        if "maturin failed" in line:
+            follow = _follow_up_error(lines, index)
+            if follow:
+                return follow
             continue
         if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*[\w.]*(?:Error|Exception)\b", line):
             text = line.strip()
             if "failed to run custom build command for" in text:
                 # Cargo prints the build script's own error further down, under
                 # "--- stderr", e.g. PyO3 rejecting a Python newer than it supports.
-                for rest in lines[index + 1 : index + 60]:
-                    if _UV_WRAPPER.match(rest) or "failed to run custom build command" in rest:
-                        continue
-                    found = re.match(r"\s*error: (.+)", rest)
-                    if found:
-                        text = f"{text}: {found.group(1).strip()}"
-                        break
+                follow = _follow_up_error(lines, index)
+                if follow:
+                    text = f"{text}: {follow}"
             elif text.endswith(":"):
                 # "RequiredDependencyException:" with the message on the next lines.
                 following = [rest.strip() for rest in lines[index + 1 : index + 6] if rest.strip()]
                 if following:
                     text = f"{text} {following[0]}"
-            return text[:200]
+            return _clip(text)
     return _error_line(output)
 
 
@@ -183,9 +320,16 @@ def _skipped_extension(output: str) -> str:
     for index, line in enumerate(lines):
         if _FALLBACK_MARKERS.search(line):
             for earlier in lines[max(0, index - 20) : index]:
-                if re.search(r"\b(?:error|Error)\b:", earlier) and not _UV_WRAPPER.match(earlier):
+                if re.search(r"\b(?:error|Error)\b:", earlier) and not _is_wrapper(earlier):
                     return f"{earlier.strip()[:160]}; {line.strip()[:80]}"
             return line.strip()[:200]
+    for index, line in enumerate(lines):
+        if _CYTHON_COMPILE.search(line):
+            for later in lines[index + 1 : index + 20]:
+                match = _CYTHON_DIAG.match(later.strip())
+                if match:
+                    return _clip(match.group(1))
+            return "Error compiling Cython file"
     return ""
 
 
@@ -230,7 +374,16 @@ def _check_extension(
         detail = "installed with no compiled modules, though its wheels for other Pythons have them"
     if reason:
         detail = f"{reason} ({detail})"
-    return Verification("builds-without-extension", detail)
+    verification = Verification("builds-without-extension", detail)
+    if _CYTHON_COMPILE.search(result.output) or "Error compiling Cython file" in reason:
+        verification = replace(
+            verification,
+            hint=(
+                "the package ignored a Cython compile error and installed "
+                "without the compiled modules"
+            ),
+        )
+    return verification
 
 
 def _lookup(
@@ -417,7 +570,9 @@ def _verify_group(
                     verification, result, venv, package, _lookup(reference, package, version)
                 )
             if verification.status in _UNSUCCESSFUL:
-                verification = replace(verification, hint=header_hint(result.output))
+                hint = header_hint(result.output) or verification.hint
+                if hint:
+                    verification = replace(verification, hint=hint)
             if verification.status == "confirmed":
                 verification = _try_fix(
                     finding,

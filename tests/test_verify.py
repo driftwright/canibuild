@@ -790,3 +790,100 @@ def test_fails_differently_skips_the_setuptools_command_line_when_it_comes_first
     assert verification is not None
     assert verification.status == "fails-differently"
     assert verification.detail.startswith("asyncpg/pgproto/pgproto.c:1667:39: error: implicit")
+
+
+def _fixture(name: str) -> str:
+    return (Path(__file__).parent / "fixtures" / name).read_text(encoding="utf-8")
+
+
+def test_tokenizers_toml_parse_error_is_the_detail() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, _fixture("tokenizers-toml.log"))])
+    report = sample(
+        make_finding("no-wheel-for-python", package="tokenizers", severity=Severity.WARNING)
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails"
+    assert verification.detail == (
+        "TOML parse error at line 1, column 1: `pyproject.toml` is using the "
+        "`[project]` table, but the required `project.version` field is neither "
+        "set nor present in the `project.dynamic` list"
+    )
+
+
+def test_av_pkgconfig_error_is_the_detail_not_failed_to_build() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, _fixture("av-pkgconfig.log"))])
+    report = sample(make_finding("no-wheel-for-python", package="av", severity=Severity.WARNING))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails"
+    assert verification.detail == (
+        "pkg-config could not find libraries ['avformat', 'avcodec', 'avdevice', "
+        "'avutil', 'avfilter', 'swscale', 'swresample']"
+    )
+    assert "libavformat-dev" in verification.hint
+
+
+def test_hf_xet_maturin_caused_by_is_the_detail_not_the_command() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, _fixture("hf-xet-maturin.log"))])
+    report = sample(
+        make_finding("no-wheel-for-python", package="hf-xet", severity=Severity.WARNING)
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails"
+    assert "python-source is set to `hf_xet/python`" in verification.detail
+    assert "does not exist" in verification.detail
+    assert "/tmp/.tmp" not in verification.detail
+    assert "returned non-zero exit status" not in verification.detail
+
+
+class DistRecordRunner(InstallingRunner):
+    """InstallingRunner that writes RECORD under a chosen distribution name."""
+
+    def __init__(self, results: list[RunResult], record: list[str], dist_info: str) -> None:
+        super().__init__(results, record)
+        self.dist_info = dist_info
+
+    def __call__(self, argv: list[str], timeout: float, env: dict[str, str]) -> RunResult:
+        result = FakeRunner.__call__(self, argv, timeout, env)
+        if argv[1] == "pip" and result.returncode == 0:
+            python = Path(argv[argv.index("--python") + 1])
+            site = python.parent.parent / "lib" / "python3.15" / "site-packages"
+            info = site / self.dist_info
+            info.mkdir(parents=True)
+            (info / "RECORD").write_text(
+                "".join(f"{path},sha256=x,1\n" for path in self.record), encoding="utf-8"
+            )
+        return result
+
+
+def test_zeroconf_cython_error_explains_missing_extensions() -> None:
+    runner = DistRecordRunner(
+        [RunResult(0, ""), RunResult(0, _fixture("zeroconf-cython.log"))],
+        ["zeroconf/__init__.py", "zeroconf/_cache.py"],
+        "zeroconf-0.149.16.dist-info",
+    )
+    finding = make_finding("no-wheel-for-python", package="zeroconf", severity=Severity.WARNING)
+
+    result = verify(sample(finding), Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "builds-without-extension"
+    assert verification.detail.startswith(
+        "src/zeroconf/_cache.py:325:4: Signature not compatible with previous declaration"
+    )
+    assert "compiled modules" in verification.detail
+    assert verification.hint == (
+        "the package ignored a Cython compile error and installed without the compiled modules"
+    )

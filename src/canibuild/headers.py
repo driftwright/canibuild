@@ -102,6 +102,12 @@ _MESSAGES = [
     ),
     # psycopg2
     (re.compile(r"Error: pg_config executable not found"), "pg_config", _LIBPQ),
+    # PyAV / av: pkg-config cannot find FFmpeg's libavformat.
+    (
+        re.compile(r"Package libavformat was not found in the pkg-config search path"),
+        "libavformat",
+        SystemPackage("libavformat-dev", "ffmpeg-devel", "ffmpeg-dev", "ffmpeg"),
+    ),
 ]
 
 

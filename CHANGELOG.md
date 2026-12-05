@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `--verify` reports the backend's own error instead of uv's "Failed to build" or
+  "Failed to download and build" summary: a TOML parse error (tokenizers 0.15.2 and
+  0.20.3), a pkg-config line (av 13.1.0, which also gets a hint for `libavformat-dev`),
+  or maturin/Cargo's `Caused by` (hf-xet 1.1.2 and 1.2.0, whose logs only showed
+  maturin exiting 1). Temporary uv sdist paths are stripped so the reason fits.
+- When a package ignores a Cython compile error and installs without its compiled
+  modules, `builds-without-extension` includes the diagnostic, such as zeroconf
+  0.149.16's `src/zeroconf/_cache.py:325:4: Signature not compatible with previous
+  declaration`, and a hint that the failure was swallowed.
+
 ## 0.9.0 (2026-12-05)
 
 - A loop over literal `Extension(...).sources` is followed, including inside

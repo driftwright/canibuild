@@ -242,7 +242,7 @@ header is known, a system-package hint:
 | PyYAML 6.0.1, 6.0.2 and 6.0.3 | no `yaml._yaml` (`yaml.h`; hint: `libyaml-dev`) | same |
 | Pillow 11.2.1 | missing `PIL._imagingcms`, `PIL._imagingft`, `PIL._webp` (hints: lcms2, FreeType, libwebp, libavif) | same |
 | Pillow 11.3.0 | those four, plus `PIL._avif` | not built from source (has a `cp314t` wheel) |
-| zeroconf 0.149.16 | installed none of 18 compiled modules; no hint | same |
+| zeroconf 0.149.16 | installed none of 18 compiled modules; from 0.9.1, the Cython error in `_cache.py` and a hint that it was ignored | same |
 | numba 0.63.1 | fails (see below) | missing `numba.np.ufunc.tbbpool` (1 of 14) |
 
 ### False positives and misses
@@ -304,10 +304,15 @@ Other failures that `--verify` reported, with their cause:
   and `orjson` 3.13.0 on 3.14t needs rustc 1.95 (this machine has 1.85.1);
   `grpcio` 1.71.0 builds on 3.15 but was killed by the OOM killer on 3.14t
   (`cc1plus`).
-- Weak extracted errors, still correctly marked `fails`: `tokenizers` 0.15.2
-  and 0.20.3 (`Failed to download and build`), `av` 13.1.0 (`Failed to
-  build`), and `hf-xet` 1.1.2 and 1.2.0 on 3.14t (maturin returned 1, without
-  the Cargo line).
+- Weak extracted errors in the 0.8.0 run, still correctly marked `fails`:
+  `tokenizers` 0.15.2 and 0.20.3 (`Failed to download and build`), `av` 13.1.0
+  (`Failed to build`), and `hf-xet` 1.1.2 and 1.2.0 on 3.14t (maturin returned
+  1). From 0.9.1, targeted `--verify` of those same pins reports the real
+  reasons: uv cannot
+  parse the tokenizers sdists' `pyproject.toml` (no `project.version`), av
+  fails because pkg-config cannot find libavformat and the other FFmpeg
+  libraries, and hf-xet's maturin build fails because `python-source` points
+  at a module that is not in the sdist.
 
 25 packages on 3.15 and 25 on 3.14t built from the sdist with their compiled
 modules intact, including `cffi` 1.17.1, `greenlet` 3.3.1, `markupsafe` 3.0.2
@@ -330,7 +335,6 @@ rules against the same cached sdists:
 | psycopg2-binary 2.9.9 | 3.15 | `c-api-removed` for `PyWeakref_GetObject` only | that finding, plus `_PyInterpreterState_Get` in `utils.c` |
 | psycopg2-binary 2.9.9 | 3.12 | not flagged | still not flagged |
 
-Still open from that run: weak extracted errors on some maturin builds
-(`tokenizers` 0.15.2 and 0.20.3, `av` 13.1.0, `hf-xet` 1.1.2 and 1.2.0 on
-3.14t), and no hint when zeroconf 0.149.16 installs none of 18 compiled
-modules (its `build_ext` swallows Cython compile failures).
+Those weak error summaries and the missing zeroconf hint are fixed in 0.9.1,
+as checked with targeted `--verify` of the same pins (see the 0.8.0 source-build
+section). Unique `--verify` counts above are still from the 0.8.0 full run.
