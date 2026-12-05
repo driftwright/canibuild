@@ -32,20 +32,9 @@ report="${RUNNER_TEMP:-/tmp}/canibuild-report.json"
 text="${RUNNER_TEMP:-/tmp}/canibuild-report.txt"
 echo "report=$report" >> "${GITHUB_OUTPUT:-/dev/null}"
 
-run() { uvx --no-config --from "$source_spec" canibuild "$@"; }
-
-# The JSON report never fails the step; the text run decides the exit code.
-json_args=("${lockfiles[@]}" "${args[@]}" --format json --fail-on never)
-run "${json_args[@]}" > "$report.one"
-if [[ ${#lockfiles[@]} -eq 1 ]]; then
-  { echo "["; cat "$report.one"; echo "]"; } > "$report"
-else
-  mv "$report.one" "$report"
-fi
-rm -f "$report.one"
-
 status=0
-run "${lockfiles[@]}" "${args[@]}" > "$text" || status=$?
+uvx --no-config --from "$source_spec" canibuild "${lockfiles[@]}" "${args[@]}" \
+  --json-report "$report" > "$text" || status=$?
 cat "$text"
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
