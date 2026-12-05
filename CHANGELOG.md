@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Free-threaded targets: `--python 3.14t` (or `cp314t`, or the running free-threaded
+  interpreter) matches `cp314t` wheels and no longer counts `abi3` wheels, which don't
+  install there; on 3.15t `abi3t` wheels (PEP 803) count. `--verify` builds with the
+  free-threaded interpreter.
+- New `no-wheel-for-python` warning: the release has compiled wheels, but none for the
+  target (for example wheels up to `cp313` when checking 3.15 or 3.14t), so pip/uv will
+  build it from the sdist. When the build also has a real problem, the other wheels are
+  noted on that finding. Upgrades suggested for it must have a matching wheel.
+- New `c-api-removed` rule for Python 3.15+: unguarded calls in C/C++ sources to the
+  functions What's New in Python 3.15 lists as removed (`PyWeakref_GetObject`,
+  `PyImport_ImportModuleNoBlock`, `Py_GetPrefix` and others).
+- New `free-threading-limited-api` rule for 3.13t and 3.14t: builds that enable the
+  limited C API, which those interpreters reject.
+- `--verify` recognises the compiler and setuptools errors for both new rules.
+
 ## 0.3.0 (2026-12-05)
 
 - Git, path and URL dependencies are now checked instead of listed as not checked.

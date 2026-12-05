@@ -116,3 +116,35 @@ reference:
 `flash-attn` 2.8.3.post2 (OmniNWM) with `torch` added to its build through
 `extra-build-dependencies` gets past the missing import and then fails on
 `CUDA_HOME environment variable is not set`, which `--verify` now reports.
+
+## Python 3.15 and free-threaded 3.14t
+
+Run on 2026-12-05 with the 0.4.0 code, with uv-managed CPython 3.15.2 and
+3.14.10+freethreaded, GCC 14, on linux-x86_64.
+
+The 13 lockfiles above, checked with `--python 3.15` and `--python 3.14t`:
+
+| Target | `no-wheel-for-python` | `c-api-removed` | `free-threading-limited-api` |
+| --- | --- | --- | --- |
+| 3.15 | 55 pins (PyYAML 6.0.1, aiohttp 3.11.16, cffi 1.17.1, greenlet 3.3.1, numpy 1.26.4, pydantic-core 2.33.2, ...) | psycopg2-binary 2.9.9 (nvidia-chain-server) | n/a |
+| 3.14t | 59 pins (the above plus bcrypt 5.0.0, hf-xet 1.2.0, regex 2024.11.6, ...) | n/a | none |
+
+Real builds of the C findings, and of packages that look similar but are fine:
+
+| Package | Target | canibuild | Real build |
+| --- | --- | --- | --- |
+| pygame 2.6.1 | 3.15 | `c-api-removed` (`PyWeakref_GetObject`, `src_c/surface.c`) | fails: `implicit declaration of function 'PyWeakref_GetObject'`, confirmed by `--verify` |
+| psycopg2-binary 2.9.9 | 3.15 | `c-api-removed` (`psycopg/connection_int.c:1050`) | fails with the same error, confirmed |
+| pycryptodome 3.19.0 | 3.14t | `free-threading-limited-api` (`py-limited-api = cp35` in `setup.cfg`) | fails: setuptools `` `Py_LIMITED_API` is incompatible with `Py_GIL_DISABLED` ``, confirmed |
+| sentencepiece 0.2.0 | 3.15 | builds from source (SWIG code under `#ifdef SWIGPYTHON_BUILTIN`) | builds |
+| psycopg2 2.9.13, pycurl 7.49.0, PyQt5-sip 12.20.1, msgpack 1.2.4 | 3.15 | builds from source (calls behind `PY_VERSION_HEX` checks) | build |
+| psutil 7.2.2, pycryptodome 3.23.0, gssapi 1.12.0 | 3.14t | builds from source (limited API only when `Py_GIL_DISABLED` is unset) | not built; the settings are visibly conditional |
+
+The sentencepiece run and a first version that also reported cffi 1.17.1 (a header it
+ships for generated modules) and sip 6.17.3 (C templates in a pure-Python package) led
+to the rules for optional `#ifdef` branches, included headers and pure-Python builds.
+With those, 32 current releases of common C-extension packages, forced to build with
+`--no-binary :all:`, produce no C findings on either target.
+
+Not caught: failures for other reasons on 3.15, such as numpy 1.26.4, which has no
+3.15 support at all; canibuild only says it will build from source.
