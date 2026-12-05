@@ -158,3 +158,38 @@ def test_pip_snippets_name_the_lockfile_being_checked() -> None:
     fixes = fixes_for(finding, upgrade_to=None, tools=("pip", "uv pip"), lockfile="pylock.toml")
 
     assert all(fix.snippet.endswith("-r pylock.toml") for fix in fixes)
+
+
+def test_c_api_removed_fix_names_the_symbol() -> None:
+    removed = finding(
+        rule="c-api-removed",
+        build_constraint=None,
+        message="src/ext.c calls PyWeakref_GetObject, which Python 3.15 removed",
+    )
+
+    result = fixes_for(removed, upgrade_to=None, tools=["pip"])
+
+    assert len(result) == 1
+    assert result[0].tool == "any"
+    assert result[0].summary == (
+        "Use a Python version before 3.15 for this package, or a release "
+        "that no longer calls PyWeakref_GetObject"
+    )
+    assert result[0].snippet == ""
+
+
+def test_free_threading_limited_api_fix() -> None:
+    limited = finding(
+        rule="free-threading-limited-api",
+        build_constraint=None,
+    )
+
+    result = fixes_for(limited, upgrade_to=None, tools=["uv"])
+
+    assert len(result) == 1
+    assert result[0].tool == "any"
+    assert result[0].summary == (
+        "Use the regular (GIL) build of Python for this package, or "
+        "Python 3.15t, where the limited API works"
+    )
+    assert result[0].snippet == ""

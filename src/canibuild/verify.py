@@ -26,6 +26,10 @@ _EXPECTED_TEXT = {
     "setuptools-use-2to3": ("use_2to3",),
     "numpy-distutils": ("numpy.distutils",),
     "distutils": ("No module named 'distutils'",),
+    "free-threading-limited-api": (
+        "limited API is not currently supported",
+        "incompatible with `Py_GIL_DISABLED`",
+    ),
 }
 
 
@@ -80,6 +84,10 @@ def _expected_texts(finding: Finding) -> tuple[str, ...] | None:
         if match is not None:
             top = match.group(1).split(".")[0]
             return (f"No module named '{top}'",)
+    if finding.rule == "c-api-removed":
+        match = re.search(r"calls (\w+)", finding.message)
+        if match is not None:
+            return (match.group(1),)
     return None
 
 

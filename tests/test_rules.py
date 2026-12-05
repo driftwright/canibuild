@@ -49,6 +49,7 @@ def findings(
     setuptools_versions: Sequence[Version] = SETUPTOOLS,
     numpy_versions: Sequence[Version] = (),
     tool_versions: dict[str, Sequence[Version]] | None = None,
+    free_threaded: bool = False,
 ) -> list:
     return analyze(
         inspect(build_sdist, setup_py, pyproject=pyproject, extra=extra),
@@ -58,6 +59,7 @@ def findings(
         setuptools_versions=setuptools_versions,
         numpy_versions=numpy_versions,
         tool_versions=tool_versions,
+        free_threaded=free_threaded,
     )
 
 
@@ -494,3 +496,46 @@ def test_vendored_modules_count_as_missing_with_old_setuptools(build_sdist: Buil
     assert [f.missing_requirement for f in by_rule(result, "missing-build-requires")] == [
         "packaging"
     ]
+
+
+def test_free_threaded_is_passed_to_the_limited_api_check(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup(name='demo')\n",
+        extra={"setup.cfg": "[bdist_wheel]\npy_limited_api = cp39\n"},
+        python=(3, 13),
+        free_threaded=True,
+    )
+
+    matches = by_rule(result, "free-threading-limited-api")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].build_constraint is None
+    assert matches[0].missing_requirement is None
+
+
+def test_free_threaded_limited_api_is_not_reported_without_the_flag(
+    build_sdist: Builder,
+) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup(name='demo')\n",
+        extra={"setup.cfg": "[bdist_wheel]\npy_limited_api = cp39\n"},
+        python=(3, 13),
+    )
+
+    assert not by_rule(result, "free-threading-limited-api")
+
+
+def test_c_api_removed_is_reported_for_315(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup(name='demo')\n",
+        extra={"src/ext.c": "PyWeakref_GetObject(ref);\n"},
+        python=(3, 15),
+    )
+
+    matches = by_rule(result, "c-api-removed")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert matches[0].evidence[0].startswith("src/ext.c:1:")

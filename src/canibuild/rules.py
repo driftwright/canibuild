@@ -14,6 +14,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from .capi import check_c_api
 from .model import Finding, Severity
 from .sdist import SdistInfo
 
@@ -595,6 +596,7 @@ def analyze(
     setuptools_versions: Sequence[Version],
     numpy_versions: Sequence[Version] = (),
     tool_versions: Mapping[str, Sequence[Version]] | None = None,
+    free_threaded: bool = False,
 ) -> list[Finding]:
     """Check one sdist and return findings ordered by severity then rule id."""
 
@@ -625,6 +627,9 @@ def analyze(
                 missing_requirement=missing_requirement,
             )
         )
+
+    for hit in check_c_api(info, python=python, free_threaded=free_threaded):
+        add(Severity.ERROR, hit.rule, hit.message, evidence=hit.evidence)
 
     if info.setup_py is not None:
         try:

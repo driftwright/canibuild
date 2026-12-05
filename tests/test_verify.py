@@ -332,3 +332,45 @@ def test_direct_source_without_version_is_still_built() -> None:
     verification = result.findings[0].verification
     assert verification is not None and verification.status == "refuted"
     assert install_calls(runner)[0][-1] == source
+
+
+def test_c_api_removed_expects_the_symbol_from_the_message() -> None:
+    finding = make_finding(
+        "c-api-removed",
+        message=(
+            "src/ext.c calls PyWeakref_GetObject, which Python 3.15 removed (use PyWeakref_GetRef)"
+        ),
+    )
+
+    assert verify_module._expected_texts(finding) == ("PyWeakref_GetObject",)
+
+
+def test_free_threading_limited_api_expects_the_error_text() -> None:
+    finding = make_finding("free-threading-limited-api")
+
+    assert verify_module._expected_texts(finding) == (
+        "limited API is not currently supported",
+        "incompatible with `Py_GIL_DISABLED`",
+    )
+
+
+def test_c_api_removed_is_confirmed_by_the_symbol_in_the_output() -> None:
+    finding = make_finding(
+        "c-api-removed",
+        message="src/ext.c calls PyWeakref_GetObject, which Python 3.15 removed",
+    )
+    runner = FakeRunner(
+        [
+            RunResult(0, ""),
+            RunResult(
+                1,
+                "src/ext.c:1: error: implicit declaration of function 'PyWeakref_GetObject'\n",
+            ),
+        ]
+    )
+
+    result = verify(sample(finding), target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "confirmed"

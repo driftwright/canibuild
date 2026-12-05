@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -162,6 +163,32 @@ def fixes_for(
                 tool="any",
                 summary=f"Allow building {finding.package} from source",
                 snippet=f"remove {finding.package} from no-build / --only-binary",
+            )
+        )
+        return tuple(fixes)
+    if finding.rule == "c-api-removed":
+        match = re.search(r"calls (\w+)", finding.message)
+        symbol = match.group(1) if match is not None else "the removed C API"
+        fixes.append(
+            Fix(
+                tool="any",
+                summary=(
+                    "Use a Python version before 3.15 for this package, or a release "
+                    f"that no longer calls {symbol}"
+                ),
+                snippet="",
+            )
+        )
+        return tuple(fixes)
+    if finding.rule == "free-threading-limited-api":
+        fixes.append(
+            Fix(
+                tool="any",
+                summary=(
+                    "Use the regular (GIL) build of Python for this package, or "
+                    "Python 3.15t, where the limited API works"
+                ),
+                snippet="",
             )
         )
         return tuple(fixes)
