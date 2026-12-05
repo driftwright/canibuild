@@ -67,13 +67,16 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
     tried = [
         finding.verification.status
         for finding in report.findings
-        if finding.verification is not None and finding.verification.status in {"builds", "fails"}
+        if finding.verification is not None
+        and finding.verification.status in {"builds", "builds-without-extension", "fails"}
     ]
     if tried:
         built = tried.count("builds")
-        summary += (
-            f", {built} of {len(tried)} source {'build' if len(tried) == 1 else 'builds'} worked"
-        )
+        noun = "build" if len(tried) == 1 else "builds"
+        summary += f", {built} of {len(tried)} source {noun} worked"
+        partial = tried.count("builds-without-extension")
+        if partial:
+            summary += f", {partial} without its C extension"
 
     lines = [
         f"canibuild: {report.lockfile} for {report.target}",

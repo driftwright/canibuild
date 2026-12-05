@@ -269,6 +269,92 @@ def test_missing_wheel_build_that_fails_shows_the_first_error() -> None:
     assert finding.severity is Severity.ERROR
 
 
+PYYAML_LOG = """\
+DEBUG building 'yaml._yaml' extension
+DEBUG cc -pthread -fPIC -c yaml/_yaml.c -o build/temp.linux-x86_64-cpython-315/yaml/_yaml.o
+DEBUG yaml/_yaml.h:2:10: fatal error: yaml.h: No such file or directory
+DEBUG compilation terminated.
+DEBUG Error compiling module, falling back to pure Python
+DEBUG adding 'yaml/__init__.py'
+"""
+
+
+class InstallingRunner(FakeRunner):
+    """Writes the installed distribution's RECORD into the venv, as uv would."""
+
+    def __init__(self, results: list[RunResult], record: list[str]) -> None:
+        super().__init__(results)
+        self.record = record
+
+    def __call__(self, argv: list[str], timeout: float, env: dict[str, str]) -> RunResult:
+        result = super().__call__(argv, timeout, env)
+        if argv[1] == "pip" and result.returncode == 0:
+            python = Path(argv[argv.index("--python") + 1])
+            site = python.parent.parent / "lib" / "python3.15" / "site-packages"
+            dist_info = site / "PyYAML-6.0.1.dist-info"
+            dist_info.mkdir(parents=True)
+            (dist_info / "RECORD").write_text(
+                "".join(f"{path},sha256=x,1\n" for path in self.record), encoding="utf-8"
+            )
+        return result
+
+
+def test_build_that_drops_its_optional_extension_is_reported() -> None:
+    runner = InstallingRunner(
+        [RunResult(0, ""), RunResult(0, PYYAML_LOG)],
+        ["yaml/__init__.py", "_yaml/__init__.py", "PyYAML-6.0.1.dist-info/RECORD"],
+    )
+    finding = make_finding("no-wheel-for-python", package="pyyaml", severity=Severity.WARNING)
+
+    result = verify(sample(finding), Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "builds-without-extension"
+    assert verification.detail.startswith(
+        "yaml/_yaml.h:2:10: fatal error: yaml.h: No such file or directory; "
+        "Error compiling module, falling back to pure Python"
+    )
+    assert result.findings[0].severity is Severity.WARNING
+    assert "-v" in install_calls(runner)[0]
+
+
+def test_build_with_its_extension_module_is_reported_as_builds() -> None:
+    runner = InstallingRunner(
+        [RunResult(0, ""), RunResult(0, "")],
+        ["yaml/__init__.py", "yaml/_yaml.cpython-315-x86_64-linux-gnu.so"],
+    )
+    finding = make_finding("no-wheel-for-python", package="pyyaml", severity=Severity.WARNING)
+
+    result = verify(sample(finding), Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "builds"
+
+
+def test_missing_extension_without_a_log_marker_still_says_what_is_missing() -> None:
+    runner = InstallingRunner([RunResult(0, ""), RunResult(0, "")], ["yaml/__init__.py"])
+    finding = make_finding("no-wheel-for-python", package="pyyaml", severity=Severity.WARNING)
+
+    result = verify(sample(finding), Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "builds-without-extension"
+    assert verification.detail == (
+        "installed with no compiled modules, though its wheels for other Pythons have them"
+    )
+
+
+def test_failure_findings_are_built_without_verbose_output() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, "No module named 'pkg_resources'")])
+
+    verify(sample(make_finding("pkg-resources")), target(), runner=runner, uv="/usr/bin/uv")
+
+    assert "-v" not in install_calls(runner)[0]
+
+
 def test_not_checked_is_left_untouched() -> None:
     runner = FakeRunner([])
     report = sample(make_finding("not-checked", severity=Severity.WARNING))

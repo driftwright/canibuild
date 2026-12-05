@@ -86,12 +86,18 @@ def test_summary_counts_source_builds_that_worked() -> None:
         )
 
     report = Report(
-        lockfile="uv.lock", target="t", findings=[tried("a", "builds"), tried("b", "fails")]
+        lockfile="uv.lock",
+        target="t",
+        findings=[
+            tried("a", "builds"),
+            tried("b", "fails"),
+            tried("c", "builds-without-extension"),
+        ],
     )
 
     text = render_text(report)
 
-    assert "1 of 2 source builds worked" in text
+    assert "1 of 3 source builds worked, 1 without its C extension" in text
     assert "  verified: fails (detail)" in text
 
 

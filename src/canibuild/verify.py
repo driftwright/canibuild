@@ -20,6 +20,17 @@ _EXEMPT_RULES = {"no-installable-file", "no-build", "not-checked"}
 # These findings predict a source build, not a failure: --verify reports whether that
 # build works on the target ("builds") or the first error it hits ("fails").
 _BUILD_ONLY_RULES = {"no-wheel-for-python"}
+# Lines a build prints when it gives up on an optional C extension and installs the
+# pure-Python code instead (PyYAML: "Error compiling module, falling back to pure Python").
+_FALLBACK_MARKERS = re.compile(
+    r"falling back to (?:the )?pure[- ]python|speedups are not enabled|"
+    r"could not compile the c extension|c extension could not be compiled|"
+    r"failed to build the c extension|building without (?:the )?c extension|"
+    r"without c extensions?\b|pure[- ]python (?:fallback|version|implementation) (?:will|is) "
+    r"(?:be )?used",
+    re.IGNORECASE,
+)
+_EXTENSION_SUFFIXES = (".so", ".pyd")
 # uv's own summary lines, which come before the backend's output.
 _UV_WRAPPER = re.compile(r"^\s*(?:error: Failed to (?:build|download)|cause:|hint:|help:|×|╰─▶)")
 _EXPECTED_TEXT = {
@@ -111,14 +122,70 @@ def _error_line(output: str) -> str:
     return _last_line(output)[:200]
 
 
+def _backend_lines(output: str) -> list[str]:
+    """Output lines with uv's verbose "DEBUG " prefix removed."""
+    return [re.sub(r"^\s*DEBUG\s+", "", line) for line in output.splitlines()]
+
+
 def _first_error_line(output: str) -> str:
     """The first error the build printed, such as the compiler's, not uv's summary."""
-    for line in output.splitlines():
+    for line in _backend_lines(output):
         if _UV_WRAPPER.match(line):
             continue
         if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*\w*Error\b", line):
             return line.strip()[:200]
     return _error_line(output)
+
+
+def _installed_compiled(venv: Path, package: str) -> bool | None:
+    """Whether the installed distribution has compiled modules, or None if not found.
+
+    Reads the RECORD file uv wrote into the environment's site-packages.
+    """
+    wanted = re.sub(r"[-_.]+", "_", package).lower()
+    for dist_info in sorted(venv.glob("**/site-packages/*.dist-info")):
+        name = dist_info.name[: -len(".dist-info")].rsplit("-", 1)[0]
+        if re.sub(r"[-_.]+", "_", name).lower() != wanted:
+            continue
+        try:
+            record = (dist_info / "RECORD").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        paths = [line.split(",", 1)[0] for line in record.splitlines()]
+        return any(path.lower().endswith(_EXTENSION_SUFFIXES) for path in paths)
+    return None
+
+
+def _skipped_extension(output: str) -> str:
+    """Why an optional extension was left out, from the build log."""
+    lines = _backend_lines(output)
+    for index, line in enumerate(lines):
+        if _FALLBACK_MARKERS.search(line):
+            for earlier in lines[max(0, index - 20) : index]:
+                if re.search(r"\b(?:error|Error)\b:", earlier) and not _UV_WRAPPER.match(earlier):
+                    return f"{earlier.strip()[:160]}; {line.strip()[:80]}"
+            return line.strip()[:200]
+    return ""
+
+
+def _check_extension(
+    verification: Verification, result: RunResult, venv: Path, package: str
+) -> Verification:
+    """Turn "builds" into "builds-without-extension" when the compiled code is missing.
+
+    Only used for packages whose wheels for other Pythons are compiled, so a wheel
+    without any extension module means the build left it out.
+    """
+    if verification.status != "builds":
+        return verification
+    compiled = _installed_compiled(venv, package)
+    if compiled is None or compiled:
+        return verification
+    reason = _skipped_extension(result.output)
+    detail = "installed with no compiled modules, though its wheels for other Pythons have them"
+    if reason:
+        detail = f"{reason} ({detail})"
+    return Verification("builds-without-extension", detail)
 
 
 def _classify(finding: Finding, result: RunResult, timeout: float) -> Verification:
@@ -267,6 +334,11 @@ def _verify_group(
             return [Verification("skipped", detail) for _ in findings]
 
         argv = _install_argv(uv, python, package, version, index_url, source)
+        build_only = all(finding.rule in _BUILD_ONLY_RULES for finding in findings)
+        if build_only:
+            # Verbose output includes the build log of a successful build, which says
+            # why an optional extension was skipped.
+            argv.insert(3, "-v")
         try:
             result = runner(argv, timeout, env)
         except OSError as exc:
@@ -275,6 +347,8 @@ def _verify_group(
         verifications: list[Verification] = []
         for finding in findings:
             verification = _classify(finding, result, timeout)
+            if finding.rule in _BUILD_ONLY_RULES:
+                verification = _check_extension(verification, result, venv, package)
             if verification.status == "confirmed":
                 verification = _try_fix(
                     finding,
