@@ -146,5 +146,6 @@ to the rules for optional `#ifdef` branches, included headers and pure-Python bu
 With those, 32 current releases of common C-extension packages, forced to build with
 `--no-binary :all:`, produce no C findings on either target.
 
-Not caught: failures for other reasons on 3.15, such as numpy 1.26.4, which has no
-3.15 support at all; canibuild only says it will build from source.
+Not caught: other reasons a build fails on a new Python. numpy 1.26.4, for example, is
+only reported as building from source on 3.15; whether it compiles there is not
+checked.
