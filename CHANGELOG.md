@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.5 (2026-12-05)
+
 - When the index omits `Requires-Dist`, exact pins are read from the chosen
   wheel's METADATA, and only then from the sdist. A wheel-only or wheel-preferred
   parent no longer stays silent just because the index did not list its pins.
