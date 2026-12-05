@@ -73,6 +73,28 @@ def test_verification_and_fix_result_are_shown() -> None:
     assert "1 confirmed by a real build" in text
 
 
+def test_summary_counts_source_builds_that_worked() -> None:
+    def tried(package: str, status: str) -> Finding:
+        base = make(package, Severity.WARNING, "no-wheel-for-python", ())
+        return Finding(
+            package=base.package,
+            version=base.version,
+            severity=Severity.WARNING if status == "builds" else Severity.ERROR,
+            rule=base.rule,
+            message=base.message,
+            verification=Verification(status, "detail"),
+        )
+
+    report = Report(
+        lockfile="uv.lock", target="t", findings=[tried("a", "builds"), tried("b", "fails")]
+    )
+
+    text = render_text(report)
+
+    assert "1 of 2 source builds worked" in text
+    assert "  verified: fails (detail)" in text
+
+
 def test_text_says_when_the_fix_still_fails() -> None:
     finding = Finding(
         package="bad",

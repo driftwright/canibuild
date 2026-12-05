@@ -186,7 +186,9 @@ class Verification:
     """The outcome of really building a flagged sdist.
 
     ``status`` is "confirmed" (the build failed the way the finding says), "fails-differently"
-    (it failed, for another reason), "refuted" (it built), "timeout" or "skipped".
+    (it failed, for another reason), "refuted" (it built), "timeout" or "skipped". For a
+    finding that only predicts a source build (``no-wheel-for-python``) it is "builds" or
+    "fails", with the first error as the detail.
     ``fix_builds`` is whether the build succeeds with the fix described by ``fix``, such as
     "setuptools<82 in the build" (None when no fix was tried); ``fix_detail`` is the error
     line when it still fails.

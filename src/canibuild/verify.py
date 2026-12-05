@@ -16,8 +16,12 @@ from .model import Finding, Report, Severity, Verification
 from .target import Target, _current_platform
 
 _UV_ENV = {"UV_NO_CONFIG": "1"}
-# no-wheel-for-python predicts a source build, not a failure, so a build proves nothing.
-_EXEMPT_RULES = {"no-installable-file", "no-build", "not-checked", "no-wheel-for-python"}
+_EXEMPT_RULES = {"no-installable-file", "no-build", "not-checked"}
+# These findings predict a source build, not a failure: --verify reports whether that
+# build works on the target ("builds") or the first error it hits ("fails").
+_BUILD_ONLY_RULES = {"no-wheel-for-python"}
+# uv's own summary lines, which come before the backend's output.
+_UV_WRAPPER = re.compile(r"^\s*(?:error: Failed to (?:build|download)|cause:|hint:|help:|×|╰─▶)")
 _EXPECTED_TEXT = {
     "pkg-resources": ("No module named 'pkg_resources'",),
     "build-tool-needs-pkg-resources": ("No module named 'pkg_resources'",),
@@ -107,9 +111,23 @@ def _error_line(output: str) -> str:
     return _last_line(output)[:200]
 
 
+def _first_error_line(output: str) -> str:
+    """The first error the build printed, such as the compiler's, not uv's summary."""
+    for line in output.splitlines():
+        if _UV_WRAPPER.match(line):
+            continue
+        if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*\w*Error\b", line):
+            return line.strip()[:200]
+    return _error_line(output)
+
+
 def _classify(finding: Finding, result: RunResult, timeout: float) -> Verification:
     if result.returncode is None:
         return Verification("timeout", f"no result after {int(timeout)}s")
+    if finding.rule in _BUILD_ONLY_RULES:
+        if result.returncode == 0:
+            return Verification("builds", "built from the sdist")
+        return Verification("fails", _first_error_line(result.output))
     if result.returncode == 0:
         return Verification("refuted", "built without errors")
     expected = _expected_texts(finding)
@@ -340,6 +358,10 @@ def verify(
             fix_cache=fix_cache,
         )
         for index, verification in zip(indexes, verifications, strict=True):
-            findings[index] = replace(findings[index], verification=verification)
+            finding = replace(findings[index], verification=verification)
+            if finding.rule in _BUILD_ONLY_RULES and verification.status == "fails":
+                # The source build really fails on the target: no longer just a warning.
+                finding = replace(finding, severity=Severity.ERROR)
+            findings[index] = finding
 
     return replace(report, findings=findings)

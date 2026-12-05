@@ -64,6 +64,16 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
     )
     if confirmed:
         summary += f", {confirmed} confirmed by a real build"
+    tried = [
+        finding.verification.status
+        for finding in report.findings
+        if finding.verification is not None and finding.verification.status in {"builds", "fails"}
+    ]
+    if tried:
+        built = tried.count("builds")
+        summary += (
+            f", {built} of {len(tried)} source {'build' if len(tried) == 1 else 'builds'} worked"
+        )
 
     lines = [
         f"canibuild: {report.lockfile} for {report.target}",

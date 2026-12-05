@@ -231,14 +231,42 @@ def test_no_installable_file_is_left_untouched() -> None:
     assert runner.calls == []
 
 
-def test_missing_wheel_warning_is_not_built() -> None:
-    runner = FakeRunner([])
+PYGAME_315_OUTPUT = """\
+error: Failed to build `pygame==2.6.1`
+  cause: The build backend returned an error
+  hint: This usually indicates a problem with the package or the build environment.
+       src_c/surface.c:1023:15: error: implicit declaration of function 'PyWeakref_GetObject'
+       src_c/surface.c:1023:13: error: assignment to 'PyObject *' from 'int'
+       error: Command ['cc', '-c', 'src_c/surface.c'] returned non-zero exit status 1.
+"""
+
+
+def test_missing_wheel_build_that_works_is_reported_as_builds() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, "built")])
     report = sample(make_finding("no-wheel-for-python", severity=Severity.WARNING))
 
     result = verify(report, Target.current(), runner=runner, uv="/usr/bin/uv")
 
-    assert result.findings[0].verification is None
-    assert runner.calls == []
+    finding = result.findings[0]
+    assert finding.verification is not None
+    assert finding.verification.status == "builds"
+    assert finding.severity is Severity.WARNING
+    assert "--no-binary" in install_calls(runner)[0]
+
+
+def test_missing_wheel_build_that_fails_shows_the_first_error() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, PYGAME_315_OUTPUT)])
+    report = sample(make_finding("no-wheel-for-python", severity=Severity.WARNING))
+
+    result = verify(report, Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    finding = result.findings[0]
+    assert finding.verification is not None
+    assert finding.verification.status == "fails"
+    assert finding.verification.detail == (
+        "src_c/surface.c:1023:15: error: implicit declaration of function 'PyWeakref_GetObject'"
+    )
+    assert finding.severity is Severity.ERROR
 
 
 def test_not_checked_is_left_untouched() -> None:
