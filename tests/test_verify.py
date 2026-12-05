@@ -827,7 +827,7 @@ def test_av_pkgconfig_error_is_the_detail_not_failed_to_build() -> None:
         "pkg-config could not find libraries ['avformat', 'avcodec', 'avdevice', "
         "'avutil', 'avfilter', 'swscale', 'swresample']"
     )
-    assert "libavformat-dev" in verification.hint
+    assert verification.hint == header_hint(_fixture("av-pkgconfig.log"))
 
 
 def test_hf_xet_maturin_caused_by_is_the_detail_not_the_command() -> None:
