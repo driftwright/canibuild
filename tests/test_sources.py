@@ -91,5 +91,6 @@ def test_git_checkout_is_cached_by_commit(tmp_path: Path) -> None:
     second, _ = sources.info(pin)
 
     assert first is not None and second is not None
-    assert second.setup_py == "import pkg_resources\n"
+    assert second.setup_py is not None
+    assert second.setup_py.strip() == "import pkg_resources"
     assert second.commit == commit
