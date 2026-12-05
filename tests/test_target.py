@@ -106,3 +106,37 @@ def test_marker_env_for_macos_arm64() -> None:
     assert env["sys_platform"] == "darwin"
     assert env["platform_system"] == "Darwin"
     assert env["platform_machine"] == "arm64"
+
+
+@pytest.mark.parametrize(
+    ("spelling", "label"), [("3.14t", "3.14t"), ("cp314t", "3.14t"), ("3.15T", "3.15t")]
+)
+def test_parse_free_threaded_spellings(spelling: str, label: str) -> None:
+    target = Target.parse(spelling, "linux-x86_64")
+    assert target.free_threaded
+    assert target.version_label == label
+    assert target.describe() == f"CPython {label} (free-threaded) on linux-x86_64"
+
+
+def test_free_threading_needs_python_313() -> None:
+    with pytest.raises(ValueError, match="3.13"):
+        Target.parse("3.12t", "linux-x86_64")
+
+
+@pytest.mark.parametrize(
+    ("python", "wheel", "expected"),
+    [
+        ("3.14t", "x-1-cp314-cp314t-manylinux_2_17_x86_64.whl", True),
+        ("3.14t", "x-1-cp314-cp314-manylinux_2_17_x86_64.whl", False),
+        ("3.14t", "x-1-cp39-abi3-manylinux_2_17_x86_64.whl", False),
+        ("3.14t", "x-1-py3-none-any.whl", True),
+        ("3.14", "x-1-cp314-cp314t-manylinux_2_17_x86_64.whl", False),
+        ("3.15", "x-1-cp39-abi3-manylinux_2_17_x86_64.whl", True),
+        ("3.15", "x-1-cp314-cp314-manylinux_2_17_x86_64.whl", False),
+        ("3.15t", "x-1-cp315-abi3t-manylinux_2_17_x86_64.whl", True),
+        ("3.15t", "x-1-cp39-abi3-manylinux_2_17_x86_64.whl", False),
+        ("3.15", "x-1-cp315-abi3t-manylinux_2_17_x86_64.whl", False),
+    ],
+)
+def test_free_threaded_and_stable_abi_wheels(python: str, wheel: str, expected: bool) -> None:
+    assert wheel_is_compatible(wheel, Target.parse(python, "linux-x86_64").tags()) is expected

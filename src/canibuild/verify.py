@@ -223,7 +223,7 @@ def _verify_group(
                     "--no-config",
                     "--quiet",
                     "--python",
-                    f"{target.python[0]}.{target.python[1]}",
+                    target.version_label,
                     str(venv),
                 ],
                 timeout,
@@ -234,7 +234,7 @@ def _verify_group(
 
         if created.returncode != 0:
             detail = (
-                f"could not create a Python {target.python[0]}.{target.python[1]} "
+                f"could not create a Python {target.version_label} "
                 f"environment: {_last_line(created.output)}"
             )
             return [Verification("skipped", detail) for _ in findings]

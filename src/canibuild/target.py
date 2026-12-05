@@ -5,6 +5,7 @@ from __future__ import annotations
 import platform as platform_module
 import re
 import sys
+import sysconfig
 from dataclasses import dataclass
 
 import packaging.markers
@@ -37,6 +38,10 @@ def _current_python() -> tuple[tuple[int, int], str]:
     return (sys.version_info[0], sys.version_info[1]), platform_module.python_version()
 
 
+def _current_free_threaded() -> bool:
+    return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+
 def _current_platform() -> str:
     system = sys.platform
     machine = platform_module.machine().lower()
@@ -61,10 +66,14 @@ def _current_platform() -> str:
     return f"{system}-{machine}"
 
 
-def _parse_python(value: str) -> tuple[tuple[int, int], str]:
+def _parse_python(value: str) -> tuple[tuple[int, int], str, bool]:
+    """Parse "3.14", "3.14.1", "cp314", or a free-threaded "3.14t" / "cp314t"."""
     text = value.strip().lower()
     if text.startswith("cp"):
         text = text[2:]
+    free_threaded = text.endswith("t")
+    if free_threaded:
+        text = text[:-1]
     if not re.fullmatch(r"\d+(?:\.\d+){0,2}", text):
         raise ValueError(f"invalid Python version {value!r}; try '3.13' or 'cp313'")
     parts = text.split(".")
@@ -79,7 +88,9 @@ def _parse_python(value: str) -> tuple[tuple[int, int], str]:
         major, minor, patch = int(parts[0]), int(parts[1]), int(parts[2])
     if major != 3:
         raise ValueError(f"unsupported Python version {value!r}; only Python 3 is supported")
-    return (major, minor), f"{major}.{minor}.{patch}"
+    if free_threaded and minor < 13:
+        raise ValueError(f"free-threaded builds start with Python 3.13, not {value!r}")
+    return (major, minor), f"{major}.{minor}.{patch}", free_threaded
 
 
 def _parse_platform(value: str) -> str:
@@ -183,11 +194,17 @@ class Target:
     python: tuple[int, int]
     platform: str
     python_full: str
+    free_threaded: bool = False
 
     @classmethod
     def current(cls) -> Target:
         python, python_full = _current_python()
-        return cls(python=python, platform="current", python_full=python_full)
+        return cls(
+            python=python,
+            platform="current",
+            python_full=python_full,
+            free_threaded=_current_free_threaded(),
+        )
 
     @classmethod
     def parse(cls, python: str | None = None, platform: str | None = None) -> Target:
@@ -195,10 +212,26 @@ class Target:
             return cls.current()
         if python is None:
             parsed_python, python_full = _current_python()
+            free_threaded = _current_free_threaded()
         else:
-            parsed_python, python_full = _parse_python(python)
+            parsed_python, python_full, free_threaded = _parse_python(python)
         parsed_platform = "current" if platform is None else _parse_platform(platform)
-        return cls(python=parsed_python, platform=parsed_platform, python_full=python_full)
+        return cls(
+            python=parsed_python,
+            platform=parsed_platform,
+            python_full=python_full,
+            free_threaded=free_threaded,
+        )
+
+    @property
+    def version_label(self) -> str:
+        """The Python version as written for tools, e.g. "3.14" or "3.14t"."""
+        return f"{self.python[0]}.{self.python[1]}{'t' if self.free_threaded else ''}"
+
+    @property
+    def abi(self) -> str:
+        """The version-specific CPython ABI tag, e.g. "cp314" or "cp314t"."""
+        return f"cp{self.python[0]}{self.python[1]}{'t' if self.free_threaded else ''}"
 
     def tags(self) -> frozenset[Tag]:
         python_version = self.python
@@ -207,6 +240,7 @@ class Target:
             self.platform == "current"
             and python_version == current_python
             and self.python_full == current_full
+            and self.free_threaded == _current_free_threaded()
         )
         if fully_current:
             return frozenset(packaging.tags.sys_tags())
@@ -215,8 +249,12 @@ class Target:
         else:
             platforms = _platform_tags(self.platform)
         interpreter = f"cp{python_version[0]}{python_version[1]}"
+        # Name the ABI explicitly: the free-threaded build has its own ABI (cp314t), and
+        # abi3 wheels don't load there (abi3t, from Python 3.15, does).
         generated = set(
-            packaging.tags.cpython_tags(python_version=python_version, platforms=platforms)
+            packaging.tags.cpython_tags(
+                python_version=python_version, abis=[self.abi], platforms=platforms
+            )
         )
         generated.update(
             packaging.tags.compatible_tags(
@@ -270,7 +308,9 @@ class Target:
 
     def describe(self) -> str:
         platform = _current_platform() if self.platform == "current" else self.platform
-        return f"CPython {self.python[0]}.{self.python[1]} on {platform}"
+        if self.free_threaded:
+            return f"CPython {self.version_label} (free-threaded) on {platform}"
+        return f"CPython {self.version_label} on {platform}"
 
 
 def wheel_is_compatible(filename: str, tags: frozenset[Tag]) -> bool:
