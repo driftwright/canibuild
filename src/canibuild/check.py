@@ -19,7 +19,7 @@ from .model import Artifact, BuildPolicy, Finding, Pin, Report, Severity
 from .pypi import FetchError, FileInfo, Index
 from .sdist import SdistError, inspect_sdist
 from .sources import SourceError, Sources
-from .target import Target, wheel_is_compatible
+from .target import Target, _current_platform, other_os_only, wheel_is_compatible
 
 DEFAULT_TOOLS: dict[str, tuple[str, ...]] = {
     "uv.lock": ("uv",),
@@ -206,6 +206,49 @@ def _missing_wheel_message(abis: Sequence[str], target: Target) -> str:
     )
 
 
+def _poetry_other_os_skip(
+    pin: Pin,
+    wheels: Sequence[str],
+    target: Target,
+    release_files: Callable[[], list[FileInfo]],
+) -> str | None:
+    """Skip a Poetry pin with no marker whose files are all for another OS.
+
+    Poetry 1.0 locks sometimes omit markers for Windows-only packages such as
+    pywin32. A uv.lock or requirements entry without a marker is left alone: the
+    installer would still try to install it.
+    """
+    if pin.marker or not pin.lockfile:
+        return None
+    if lockfiles.detect_format(Path(pin.lockfile)) != "poetry.lock":
+        return None
+    if pin.sdist is not None:
+        return None
+    try:
+        has_sdist = any(item.packagetype == "sdist" and not item.yanked for item in release_files())
+    except (FetchError, OSError, ValueError):
+        has_sdist = False
+    if has_sdist:
+        return None
+    filenames = list(wheels)
+    if not filenames:
+        try:
+            filenames = [
+                item.filename
+                for item in release_files()
+                if item.packagetype == "bdist_wheel" and not item.yanked
+            ]
+        except (FetchError, OSError, ValueError):
+            return None
+    label = other_os_only(filenames, target)
+    if label is None:
+        return None
+    platform = _current_platform() if target.platform == "current" else target.platform
+    if label == "other":
+        return f"{pin.name} {pin.version}: wheels are not for {platform}"
+    return f"{pin.name} {pin.version}: {label}-only wheels, not installable on {platform}"
+
+
 def _check_pin(
     pin: Pin,
     *,
@@ -255,16 +298,16 @@ def _check_pin(
     if pin.wheels is None and not release_files():
         return _PinResult(skipped=(f"{pin.name} {pin.version}: not found on PyPI, not checked",))
 
-    if not forced_source:
-        if pin.wheels is None:
-            wheels = [
-                item.filename
-                for item in release_files()
-                if item.packagetype == "bdist_wheel" and not item.yanked
-            ]
-        else:
-            wheels = [artifact.filename for artifact in pin.wheels]
+    if pin.wheels is None:
+        wheels = [
+            item.filename
+            for item in release_files()
+            if item.packagetype == "bdist_wheel" and not item.yanked
+        ]
+    else:
+        wheels = [artifact.filename for artifact in pin.wheels]
 
+    if not forced_source:
         if any(wheel_is_compatible(filename, tags) for filename in wheels):
             files = None if pin.wheels is not None else release_files()
             return _PinResult(
@@ -274,6 +317,10 @@ def _check_pin(
         other_abis = _binary_abis(wheels, target)
     else:
         other_abis = []
+
+    skip = _poetry_other_os_skip(pin, wheels, target, release_files)
+    if skip is not None:
+        return _PinResult(skipped=(skip,))
 
     notes: tuple[str, ...] = (f"no-binary applies to {pin.name}",) if forced_source else ()
 

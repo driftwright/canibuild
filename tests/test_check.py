@@ -349,6 +349,239 @@ def test_windows_only_wheel_without_sdist_is_an_error(tmp_path: Path) -> None:
     assert report.builds_from_source == 0
 
 
+def _poetry_1_0_lock(tmp_path: Path, packages: str, files: str) -> Path:
+    path = tmp_path / "poetry.lock"
+    path.write_text(
+        packages
+        + "\n[metadata]\n"
+        + 'lock-version = "1.0"\n'
+        + 'python-versions = "*"\n'
+        + 'content-hash = "abcd"\n'
+        + "\n[metadata.files]\n"
+        + files
+    )
+    return path
+
+
+def test_poetry_1_0_windows_only_wheels_without_markers_are_skipped_on_linux(
+    tmp_path: Path,
+) -> None:
+    path = _poetry_1_0_lock(
+        tmp_path,
+        (
+            "[[package]]\n"
+            'name = "alpha"\n'
+            'version = "1.0.0"\n'
+            'category = "main"\n'
+            "optional = false\n"
+            'python-versions = "*"\n'
+            "[[package]]\n"
+            'name = "pywin32"\n'
+            'version = "228"\n'
+            'category = "main"\n'
+            "optional = false\n"
+            'python-versions = "*"\n'
+        ),
+        (
+            "alpha = [\n"
+            '    {file = "alpha-1.0.0-py3-none-any.whl", hash = "sha256:aaa"},\n'
+            "]\n"
+            "pywin32 = [\n"
+            '    {file = "pywin32-228-cp39-cp39-win32.whl", hash = "sha256:bbb"},\n'
+            '    {file = "pywin32-228-cp39-cp39-win_amd64.whl", hash = "sha256:ccc"},\n'
+            "]\n"
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/alpha/json": release_response(
+                {
+                    "1.0.0": [
+                        file_record(
+                            "alpha-1.0.0-py3-none-any.whl",
+                            packagetype="bdist_wheel",
+                            requires_python=">=3.8",
+                        )
+                    ]
+                }
+            ),
+            f"{BASE}/pywin32/json": release_response(
+                {
+                    "228": [
+                        file_record(
+                            "pywin32-228-cp39-cp39-win32.whl",
+                            packagetype="bdist_wheel",
+                        ),
+                        file_record(
+                            "pywin32-228-cp39-cp39-win_amd64.whl",
+                            packagetype="bdist_wheel",
+                        ),
+                    ]
+                }
+            ),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert by_rule(report, "no-installable-file") == []
+    assert report.checked == 1
+    assert report.skipped == ["pywin32 228: Windows-only wheels, not installable on linux-x86_64"]
+
+
+def test_poetry_1_0_windows_only_wheels_still_error_on_windows_without_a_matching_wheel(
+    tmp_path: Path,
+) -> None:
+    path = _poetry_1_0_lock(
+        tmp_path,
+        (
+            "[[package]]\n"
+            'name = "pywin32"\n'
+            'version = "228"\n'
+            'category = "main"\n'
+            "optional = false\n"
+            'python-versions = "*"\n'
+        ),
+        (
+            "pywin32 = [\n"
+            '    {file = "pywin32-228-cp39-cp39-win_amd64.whl", hash = "sha256:ccc"},\n'
+            "]\n"
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/pywin32/json": release_response(
+                {
+                    "228": [
+                        file_record(
+                            "pywin32-228-cp39-cp39-win_amd64.whl",
+                            packagetype="bdist_wheel",
+                        )
+                    ]
+                }
+            )
+        }
+    )
+    windows = Target.parse(python="3.12", platform="windows-amd64")
+
+    report = check(path, windows, index)
+
+    finding = by_rule(report, "no-installable-file")[0]
+    assert finding.package == "pywin32"
+    assert finding.message == "no wheel for CPython 3.12 on windows-amd64 and no sdist"
+    assert report.skipped == []
+
+
+def test_poetry_1_0_windows_wheel_is_checked_when_it_matches_the_target(
+    tmp_path: Path,
+) -> None:
+    path = _poetry_1_0_lock(
+        tmp_path,
+        (
+            "[[package]]\n"
+            'name = "pywin32"\n'
+            'version = "228"\n'
+            'category = "main"\n'
+            "optional = false\n"
+            'python-versions = "*"\n'
+        ),
+        (
+            "pywin32 = [\n"
+            '    {file = "pywin32-228-cp39-cp39-win_amd64.whl", hash = "sha256:ccc"},\n'
+            "]\n"
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/pywin32/json": release_response(
+                {
+                    "228": [
+                        file_record(
+                            "pywin32-228-cp39-cp39-win_amd64.whl",
+                            packagetype="bdist_wheel",
+                        )
+                    ]
+                }
+            )
+        }
+    )
+    windows = Target.parse(python="3.9", platform="windows-amd64")
+
+    report = check(path, windows, index)
+
+    assert report.checked == 1
+    assert report.findings == []
+    assert report.skipped == []
+
+
+def test_poetry_windows_wheels_plus_sdist_are_not_skipped_on_linux(tmp_path: Path) -> None:
+    path = _poetry_1_0_lock(
+        tmp_path,
+        (
+            "[[package]]\n"
+            'name = "winpkg"\n'
+            'version = "1.0.0"\n'
+            'category = "main"\n'
+            "optional = false\n"
+            'python-versions = "*"\n'
+        ),
+        (
+            "winpkg = [\n"
+            '    {file = "winpkg-1.0.0-cp312-cp312-win_amd64.whl", hash = "sha256:aaa"},\n'
+            '    {file = "winpkg-1.0.0.tar.gz", hash = "sha256:bbb"},\n'
+            "]\n"
+        ),
+    )
+    sdist = build_sdist({"winpkg-1.0.0/setup.py": "from setuptools import setup\nsetup()\n"})
+    index = index_for(
+        {
+            f"{BASE}/winpkg/json": release_response(
+                {
+                    "1.0.0": [
+                        file_record(
+                            "winpkg-1.0.0-cp312-cp312-win_amd64.whl",
+                            packagetype="bdist_wheel",
+                        ),
+                        file_record("winpkg-1.0.0.tar.gz"),
+                    ]
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/winpkg-1.0.0.tar.gz": sdist,
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert report.skipped == []
+    assert by_rule(report, "no-installable-file") == []
+    assert by_rule(report, "no-wheel-for-python") or report.builds_from_source == 1
+
+
+def test_requirements_windows_only_package_is_still_an_error_on_linux(tmp_path: Path) -> None:
+    path = write_lock(tmp_path, "pywin32==228\n", name="requirements.txt")
+    index = index_for(
+        {
+            f"{BASE}/pywin32/json": release_response(
+                {
+                    "228": [
+                        file_record(
+                            "pywin32-228-cp39-cp39-win_amd64.whl",
+                            packagetype="bdist_wheel",
+                        )
+                    ]
+                }
+            )
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    finding = by_rule(report, "no-installable-file")[0]
+    assert finding.package == "pywin32"
+    assert finding.message == "no wheel for CPython 3.12 on linux-x86_64 and no sdist"
+
+
 def test_unpinned_requirement_resolves_to_the_newest_version(tmp_path: Path) -> None:
     path = write_lock(tmp_path, "resolvedpkg>=1\n", name="requirements.txt")
     sdist = build_sdist({"resolvedpkg-2.0/setup.py": "from setuptools import setup\nsetup()\n"})

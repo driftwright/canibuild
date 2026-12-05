@@ -384,8 +384,11 @@ canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
   at the newest release that matches and supports the target Python.
   `poetry.lock` files with `lock-version` 1.x or 2.x are supported (Poetry writes 2.1
   today). Every group is checked, including dev and optional extras. Package markers (a
-  string, or a 2.1 table of per-group markers) are applied when a target is given; a
-  package is kept if any group's marker matches. `python-versions` on a package is applied
+  string, Poetry 1.0's singular `marker` field, or a 2.1 table of per-group markers)
+  are applied when a target is given; a package is kept if any group's marker matches.
+  When a Poetry entry has no marker, a package whose files are all wheels for another
+  OS and that has no sdist is skipped on the current target, rather than reported as
+  uninstallable. `python-versions` on a package is applied
   when it can be expressed as a PEP 440 specifier. Git, directory, file and URL sources
   are handled like the other formats; Mercurial, Subversion and Bazaar sources are listed
   as not checked. `content-hash` is not verified. Locks without a `lock-version`, or with

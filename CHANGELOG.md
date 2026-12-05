@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Poetry 1.0 locks store a singular `marker` field; it is now applied the same way as
+  the later `markers` field, so Windows-only pins such as eventgen's `pywin32==228`
+  are no longer reported on linux or macOS.
+- When a Poetry lock entry has no marker, a package whose files are all wheels for
+  another OS, with no sdist, is skipped on the current target instead of being
+  reported as `no-installable-file`. A matching wheel on that OS is still checked,
+  and a requirements or `uv.lock` pin without a marker is still reported.
+
+
 ## 0.9.9 (2026-12-05)
 
 - `c-api-removed` also flags the `PyArena` type, removed from the public C API in

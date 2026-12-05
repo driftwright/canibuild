@@ -831,6 +831,17 @@ def _poetry_python_applies(constraint: object, env: dict[str, str] | None) -> bo
         return True
 
 
+def _poetry_raw_markers(package: dict[str, object]) -> object:
+    """Return the marker field Poetry wrote for this package.
+
+    Poetry 1.1 and 2.x use ``markers`` (a string, or a 2.1 table of per-group
+    markers). Poetry 1.0 writes a singular ``marker`` string instead.
+    """
+    if "markers" in package:
+        return package["markers"]
+    return package.get("marker")
+
+
 def _poetry_keep_markers(markers: object, env: dict[str, str] | None) -> bool:
     """Keep a package if any of its (possibly per-group) markers apply."""
 
@@ -967,7 +978,7 @@ def _load_poetry(path: Path, env: dict[str, str] | None) -> list[Pin]:
     for raw_package in raw_packages:
         if not isinstance(raw_package, dict):
             continue
-        if not _poetry_keep_markers(raw_package.get("markers"), env):
+        if not _poetry_keep_markers(_poetry_raw_markers(raw_package), env):
             continue
         if not _poetry_python_applies(raw_package.get("python-versions"), env):
             continue
@@ -988,7 +999,7 @@ def _load_poetry(path: Path, env: dict[str, str] | None) -> list[Pin]:
         if files:
             wheels, sdist = _poetry_artifacts(files, source_url=source_url)
         marker_text: str | None = None
-        markers = raw_package.get("markers")
+        markers = _poetry_raw_markers(raw_package)
         if isinstance(markers, str) and markers.strip() not in {"", "*"}:
             marker_text = markers
         elif isinstance(markers, dict):

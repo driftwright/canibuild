@@ -187,6 +187,71 @@ def _family_machine(platform: str) -> tuple[str | None, str]:
     return None, platform_module.machine()
 
 
+def os_family(platform: str) -> str | None:
+    """Return linux, darwin, or windows for a target alias or a wheel platform tag.
+
+    ``any`` is returned for the universal wheel tag. Unknown values are None.
+    """
+    if platform == "current":
+        platform = _current_platform()
+    if platform == "any":
+        return "any"
+    if platform.startswith(("manylinux", "musllinux", "linux")):
+        return "linux"
+    if platform.startswith(("macosx", "macos-", "darwin")):
+        return "darwin"
+    if platform.startswith(("win", "cygwin")):
+        return "windows"
+    return None
+
+
+def os_family_label(family: str) -> str:
+    """User-facing OS name for a family returned by ``os_family``."""
+    return {"linux": "Linux", "darwin": "macOS", "windows": "Windows"}.get(family, family)
+
+
+def wheel_os_families(filename: str) -> set[str] | None:
+    """OS families a wheel can install on, or None if the filename cannot be classified."""
+    try:
+        _, _, _, wheel_tags = parse_wheel_filename(filename)
+    except (InvalidWheelFilename, ValueError):
+        return None
+    families: set[str] = set()
+    for tag in wheel_tags:
+        family = os_family(tag.platform)
+        if family is None:
+            return None
+        families.add(family)
+    return families
+
+
+def other_os_only(filenames: list[str], target: Target) -> str | None:
+    """If every wheel is for another OS, return a label such as ``Windows``.
+
+    Returns None when any file might install on the target: no files, an unreadable
+    filename, a universal wheel, or a wheel for the target's OS (even if the Python
+    tag does not match). An sdist is not a wheel and must be excluded by the caller.
+    """
+    if not filenames:
+        return None
+    target_family = os_family(target.platform)
+    if target_family is None or target_family == "any":
+        return None
+    seen: set[str] = set()
+    for filename in filenames:
+        families = wheel_os_families(filename)
+        if families is None:
+            return None
+        if "any" in families or target_family in families:
+            return None
+        seen.update(families)
+    if not seen:
+        return None
+    if len(seen) == 1:
+        return os_family_label(next(iter(seen)))
+    return "other"
+
+
 @dataclass(frozen=True)
 class Target:
     """A Python version and platform to check compatibility against."""

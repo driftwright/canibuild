@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from canibuild.target import Target, wheel_is_compatible
+from canibuild.target import (
+    Target,
+    os_family,
+    other_os_only,
+    wheel_is_compatible,
+    wheel_os_families,
+)
 
 
 def test_current_target_has_tags_and_description() -> None:
@@ -140,3 +146,46 @@ def test_free_threading_needs_python_313() -> None:
 )
 def test_free_threaded_and_stable_abi_wheels(python: str, wheel: str, expected: bool) -> None:
     assert wheel_is_compatible(wheel, Target.parse(python, "linux-x86_64").tags()) is expected
+
+
+def test_os_family_for_targets_and_wheel_tags() -> None:
+    assert os_family("linux-x86_64") == "linux"
+    assert os_family("manylinux_2_28_x86_64") == "linux"
+    assert os_family("musllinux-aarch64") == "linux"
+    assert os_family("macos-arm64") == "darwin"
+    assert os_family("macosx_11_0_arm64") == "darwin"
+    assert os_family("windows-amd64") == "windows"
+    assert os_family("win_amd64") == "windows"
+    assert os_family("win32") == "windows"
+    assert os_family("any") == "any"
+    assert os_family("emscripten_3_1_25_wasm32") is None
+
+
+def test_other_os_only_windows_wheels_on_linux() -> None:
+    linux = Target.parse(python="3.12", platform="linux-x86_64")
+    windows = Target.parse(python="3.12", platform="windows-amd64")
+    macos = Target.parse(python="3.12", platform="macos-arm64")
+    win_wheels = [
+        "pywin32-228-cp39-cp39-win32.whl",
+        "pywin32-228-cp39-cp39-win_amd64.whl",
+    ]
+    assert other_os_only(win_wheels, linux) == "Windows"
+    # Same OS, even when the Python tag does not match this target.
+    assert other_os_only(win_wheels, windows) is None
+    assert other_os_only(win_wheels, macos) == "Windows"
+    assert other_os_only(["alpha-1.0.0-py3-none-any.whl"], linux) is None
+    assert other_os_only(["pkg-1.0-cp312-cp312-manylinux2014_x86_64.whl"], linux) is None
+    assert other_os_only(["pkg-1.0-cp312-cp312-manylinux2014_x86_64.whl"], windows) == "Linux"
+    assert (
+        other_os_only(
+            [
+                "pkg-1.0-cp312-cp312-win_amd64.whl",
+                "pkg-1.0-cp312-cp312-macosx_11_0_arm64.whl",
+            ],
+            linux,
+        )
+        == "other"
+    )
+    assert other_os_only([], linux) is None
+    assert other_os_only(["not-a-wheel.tar.gz"], linux) is None
+    assert wheel_os_families("pywin32-228-cp39-cp39-win_amd64.whl") == {"windows"}

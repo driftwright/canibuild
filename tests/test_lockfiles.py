@@ -632,6 +632,78 @@ def test_poetry_reads_metadata_files_from_lock_version_1_1(tmp_path: Path) -> No
     assert requires_python(lock) == ">=3.9,<4.0.0"
 
 
+def test_poetry_1_0_lock_without_markers_keeps_all_packages() -> None:
+    lock = FIXTURES / "poetry-1.0" / "poetry.lock"
+    names = {pin.name for pin in load(lock, _linux_env())}
+    assert names == {"alpha", "pywin32"}
+    assert {pin.name for pin in load(lock, _windows_env())} == {"alpha", "pywin32"}
+    assert all(pin.marker is None for pin in load(lock))
+
+
+def test_poetry_1_0_singular_marker_field_is_honored(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(
+        "[[package]]\n"
+        'name = "alpha"\n'
+        'version = "1.0.0"\n'
+        'category = "main"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        "[[package]]\n"
+        'name = "pywin32"\n'
+        'version = "228"\n'
+        'category = "main"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        'marker = \'sys_platform == "win32" and python_version >= "3.6"\'\n'
+        "[[package]]\n"
+        'name = "colorama"\n'
+        'version = "0.4.3"\n'
+        'category = "dev"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        "marker = 'sys_platform == \"win32\"'\n"
+        "[metadata]\n"
+        'lock-version = "1.0"\n'
+        'python-versions = "*"\n'
+        'content-hash = "abcd"\n'
+        "[metadata.files]\n"
+        'alpha = [{file = "alpha-1.0.0-py3-none-any.whl", hash = "sha256:aaa"}]\n'
+        'pywin32 = [{file = "pywin32-228-cp39-cp39-win_amd64.whl", hash = "sha256:bbb"}]\n'
+        'colorama = [{file = "colorama-0.4.3-py2.py3-none-any.whl", hash = "sha256:ccc"}]\n'
+    )
+
+    linux = _by_name(load(lock, _linux_env()))
+    assert "alpha" in linux
+    assert "pywin32" not in linux
+    assert "colorama" not in linux
+
+    windows = _by_name(load(lock, _windows_env()))
+    assert "pywin32" in windows
+    assert windows["pywin32"].marker == 'sys_platform == "win32" and python_version >= "3.6"'
+    assert "colorama" in windows
+    assert windows["colorama"].marker == 'sys_platform == "win32"'
+
+
+def test_poetry_prefers_markers_when_both_fields_exist(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(
+        "[[package]]\n"
+        'name = "winonly"\n'
+        'version = "1.0.0"\n'
+        'python-versions = "*"\n'
+        "marker = \"sys_platform == 'linux'\"\n"
+        "markers = \"sys_platform == 'win32'\"\n"
+        'files = [{file = "winonly-1.0.0.tar.gz", hash = "sha256:aaa"}]\n'
+        "[metadata]\n"
+        'lock-version = "1.1"\n'
+        'python-versions = "*"\n'
+    )
+
+    assert not any(pin.name == "winonly" for pin in load(lock, _linux_env()))
+    assert any(pin.name == "winonly" for pin in load(lock, _windows_env()))
+
+
 def test_poetry_marker_table_keeps_package_if_any_group_matches(tmp_path: Path) -> None:
     lock = tmp_path / "poetry.lock"
     lock.write_text(
