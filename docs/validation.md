@@ -337,4 +337,75 @@ rules against the same cached sdists:
 
 Those weak error summaries and the missing zeroconf hint are fixed in 0.9.1,
 as checked with targeted `--verify` of the same pins (see the 0.8.0 source-build
-section). Unique `--verify` counts above are still from the 0.8.0 full run.
+section). The unique counts below replace the 0.8.0 figures.
+
+## Unique counts in 0.9.2
+
+Run on 2026-12-05 with canibuild 0.9.2.dev0, on the same machine, interpreters
+and toolchain as the 0.8.0 run. Every one of the 13 lockfiles finished
+`--verify` on 3.15 and 3.14t; none timed out. A later static pass at the
+`#elif` / `PY_MINOR_VERSION` guard change did not add or drop any finding in
+this set. Counts are unique `(package, version, rule)` pairs.
+
+### Finding counts by rule
+
+| Rule | 3.15 | 3.14t |
+| --- | ---: | ---: |
+| `no-wheel-for-python` | 58 | 59 |
+| `pkg-resources` | 6 | 6 |
+| `c-api-removed` | 1 | 1 |
+| `distutils` | 0 | 1 |
+| `missing-build-requires` | 1 | 1 |
+| `setuptools-test-command` | 1 | 1 |
+| `no-installable-file` | 14 | 14 |
+| `native-extension` (info) | 63 | 65 |
+| `builds-from-source` (info) | 20 | 20 |
+
+### `--verify` status
+
+| Status | 3.15 | 3.14t |
+| --- | ---: | ---: |
+| confirmed | 8 | 9 |
+| refuted | 1 | 1 |
+| builds | 26 | 25 |
+| builds-without-extension | 6 | 6 |
+| fails | 26 | 28 |
+
+### Changes since 0.8.0
+
+On 3.15, the `pkg-resources` warnings for `uvloop` 0.22.1 and `asyncpg` 0.29.0
+are gone (the 0.9.0 loop check; both sdists already ship the generated `.c`
+files). Those pins are now `no-wheel-for-python` only. `--verify` builds
+uvloop, and asyncpg fails on an implicit declaration of
+`_PyInterpreterState_GetConfig` (previously `fails-differently` under the
+`pkg-resources` finding). That is why `no-wheel-for-python` went from 56 to 58,
+`pkg-resources` from 8 to 6, and `builds` from 25 to 26, and why 3.15 no
+longer has a `refuted` uvloop or a `fails-differently` result.
+
+On 3.14t, asyncpg's `pkg-resources` warning is gone for the same reason and
+the pin is `no-wheel-for-python` (`fails`, same compile error).
+`opencv-python` 4.8.0.74 is a confirmed `distutils` error instead of a
+`no-wheel-for-python` failure, and `psycopg2-binary` 2.9.9 is a confirmed
+`c-api-removed` finding for `_PyInterpreterState_Get` instead of an unflagged
+compile failure. So `pkg-resources` is 6 rather than 7, `confirmed` is 9
+rather than 7, and `no-wheel-for-python` is 59 rather than 60.
+`psycopg2-binary` 2.9.9 is still one unique `c-api-removed` pair on 3.15; the
+same pin also has a second finding for `_PyInterpreterState_Get`, which
+`--verify` reports as `fails-differently` because `PyWeakref_GetObject`
+already fails the build.
+
+`SQLAlchemy` 1.4.50 is still refuted, as a warning rather than an error
+(`setuptools-test-command` since 0.8.0). The 0.9.1 error-text fixes hold in
+this full run: tokenizers 0.15.2 and 0.20.3 show the missing
+`project.version` TOML error, av 13.1.0 shows the pkg-config FFmpeg line with
+a `libavformat-dev` hint, hf-xet 1.1.2 and 1.2.0 show the missing
+`python-source` module, and zeroconf 0.149.16 includes the Cython diagnostic.
+
+Two verify details changed for reasons that are not new static findings.
+`matplotlib` 3.8.1 in the 0.9.1 rerun showed only "Edit mplsetup.cfg to change
+the build options", because `error: Failed to download any of the following`
+was treated as uv's "Failed to download and build" wrapper; 0.9.2 reports the
+failed qhull download again. `grpcio` 1.71.0 on 3.14t was killed by the OOM
+killer in the 0.8.0 run and, with less load, failed on
+`__pyx_vectorcallfunc` instead. `orjson` 3.11.5 on 3.14t still only reports
+"Failed to build a native library through cargo".
