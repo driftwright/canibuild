@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A loop over literal `Extension(...).sources` is followed, including inside
+  `build_ext.finalize_options`, so `pkg_resources` imported only to cythonize
+  missing `.c` files is ignored when the sdist already ships them. uvloop 0.22.1
+  and asyncpg 0.29.0 were false warnings for this.
+- On Python 3.12+, a setuptools pin older than 60 is reported as `distutils`,
+  even when setup.py does not import it. setuptools 60 made the vendored copy
+  the default after the standard library removed distutils. opencv-python
+  4.8.0.74 pins `setuptools==59.2.0` and fails an isolated build this way.
+- `c-api-removed` also flags unguarded `_PyInterpreterState_Get` from Python
+  3.13, when it left the public C API
+  ([gh-106320](https://github.com/python/cpython/issues/106320)). The
+  `_PyInterpreterState_GET` macro is not flagged. A simple `#if PY_VERSION_HEX`
+  comparison that holds for the whole target minor is treated as live, so
+  psycopg2-binary 2.9.9's call under `>= 0x03080000` is reported on 3.13 and
+  later, including 3.14t.
+
 ## 0.8.0 (2026-12-05)
 
 - Hints for libraries a build checks for before compiling, when the message is

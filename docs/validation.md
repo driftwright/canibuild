@@ -205,9 +205,12 @@ counted once.
 | `builds-from-source` (info) | 20 | 20 |
 
 `uvloop` 0.22.1 is in the 3.15 `pkg-resources` count only: it has a `cp314t`
-wheel, so 3.14t does not build it from source. `psycopg2-binary` 2.9.9 is the
-`c-api-removed` finding on 3.15; on 3.14t that API is still present and the
-package is reported as `no-wheel-for-python`.
+wheel, so 3.14t does not build it from source. Those unique counts are from
+0.8.0, before the loop check dropped the uvloop warning. `psycopg2-binary`
+2.9.9 is the `c-api-removed` finding on 3.15 in that run (`PyWeakref_GetObject`);
+on 3.14t that API is still present. From 0.9.0 the same pin is also
+`c-api-removed` for `_PyInterpreterState_Get` on 3.13 and later, including
+3.14t.
 
 Info findings (`native-extension`, `builds-from-source`) and
 `no-installable-file` (nothing to build) are not passed to `--verify`.
@@ -255,10 +258,11 @@ rule was not hit in these lockfiles. `setuptools.package_index` and
 `uvloop` 0.22.1 (`pkg-resources`, warning, 3.15 only) was refuted. The import
 sits inside `if need_cythonize:` in a loop that first substitutes the shipped
 `.c` files for `.pyx` sources; this sdist already has the `.c` files, so the
-import never runs. The static check does not yet see a file check that happens
-in a loop. `asyncpg` 0.29.0 uses the same pattern, but `--verify` classified it
-as `fails-differently` because the C compile failed first (the detail now shows
-the compiler's error, not setuptools' `Command ['cc', ...]` line).
+import never runs. `asyncpg` 0.29.0 uses the same pattern, but `--verify`
+classified it as `fails-differently` because the C compile failed first (the
+detail now shows the compiler's error, not setuptools' `Command ['cc', ...]`
+line). From 0.9.0 the static check follows that loop, and neither package is
+flagged when the generated `.c` files are present.
 
 ### Source builds that fail, or fail only on one target
 
@@ -286,13 +290,12 @@ Other failures that `--verify` reported, with their cause:
   `tiktoken` 0.9.0 (PyO3 supports only up to 3.13).
 - `llvmlite` 0.44.0 and 0.46.0: `Popen.__init__() got an unexpected keyword
   argument 'dry_run'` on both targets.
-- `psycopg2-binary` 2.9.9 on 3.14t: implicit declaration of `_PyInterpreterState_Get`. That is a free-threaded C problem the static
-  rules do not look for (the `c-api-removed` check is for APIs Python 3.15
-  removed).
+- `psycopg2-binary` 2.9.9 on 3.14t: implicit declaration of
+  `_PyInterpreterState_Get`. From 0.9.0 this is a `c-api-removed` finding
+  (the call left the public C API in 3.13; see below).
 - `opencv-python` 4.8.0.74 on 3.14t (abi3 wheels do not install on 3.14t):
-  `No module named 'distutils'`. The `distutils` rule did not fire, because
-  setuptools is in the build; isolated builds can still fail to import it.
-  Left as a known miss.
+  `No module named 'distutils'`. From 0.9.0 this is a `distutils` error,
+  because the build pins setuptools 59.2.0, which is older than 60.
 - Environment-limited, not a canibuild miss: `numpy` 1.26 and 1.26.0 need BLAS
   (`No BLAS library detected`); `scipy` 1.15.2 and 1.15.3 need gfortran on
   3.15, and on 3.14t those and 1.11.4 fail with `Compiler cython cannot
@@ -311,3 +314,23 @@ modules intact, including `cffi` 1.17.1, `greenlet` 3.3.1, `markupsafe` 3.0.2
 and 3.0.3, `numpy` 2.1.3 and 2.3.5, `sentencepiece` 0.2.0 and `onnx` 1.18.0.
 On 3.14t, `tokenizers` 0.22.2, `tiktoken` 0.12.0 and `pydantic-core` 2.41.5
 are in that set too (they fail on 3.15, as above).
+
+## Fixes checked in 0.9.0
+
+The unique counts and `--verify` statuses above are from the 0.8.0 run and
+were not repeated. The leftover cases were re-checked with the 0.9.0 static
+rules against the same cached sdists:
+
+| Package | Target | 0.8.0 | 0.9.0 |
+| --- | --- | --- | --- |
+| uvloop 0.22.1 | 3.15 | `pkg-resources` warning, `--verify` refuted | no `pkg-resources` finding (loop over shipped `.c` files) |
+| asyncpg 0.29.0 | 3.15 | `pkg-resources` warning, `--verify` fails-differently on the C compile | no `pkg-resources` finding (same loop pattern) |
+| opencv-python 4.8.0.74 | 3.14t and 3.15 | miss: isolated build fails on `distutils` | `distutils` error (`setuptools==59.2.0`, older than 60) |
+| psycopg2-binary 2.9.9 | 3.14t | miss: `_PyInterpreterState_Get` implicit declaration | `c-api-removed` at `psycopg/utils.c:397` (public API gone in 3.13, [gh-106320](https://github.com/python/cpython/issues/106320)); the `#if PY_VERSION_HEX >= 0x03080000` guard still runs |
+| psycopg2-binary 2.9.9 | 3.15 | `c-api-removed` for `PyWeakref_GetObject` only | that finding, plus `_PyInterpreterState_Get` in `utils.c` |
+| psycopg2-binary 2.9.9 | 3.12 | not flagged | still not flagged |
+
+Still open from that run: weak extracted errors on some maturin builds
+(`tokenizers` 0.15.2 and 0.20.3, `av` 13.1.0, `hf-xet` 1.1.2 and 1.2.0 on
+3.14t), and no hint when zeroconf 0.149.16 installs none of 18 compiled
+modules (its `build_ext` swallows Cython compile failures).
