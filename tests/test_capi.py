@@ -193,3 +193,41 @@ def test_removed_api_hits_are_one_per_symbol_with_three_locations(
 
     assert len(hits) == 1
     assert len(hits[0].evidence) == 3
+
+
+def test_removed_api_behind_a_version_macro_is_not_flagged(build_sdist: Builder) -> None:
+    # dbus-python 1.5.1 wraps its version checks in a macro like this one.
+    header = (
+        "#define DBUSPY_PY_VERSION_AT_LEAST(x, y, z, w) \\\n"
+        "    ((PY_MAJOR_VERSION > (x)) || (PY_VERSION_HEX >= 0x030d00c0))\n"
+    )
+    source = (
+        '#include "internal.h"\n'
+        "#if !DBUSPY_PY_VERSION_AT_LEAST(3, 13, 0, 0xc0)\n"
+        "PyWeakref_GetObject(ref);\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"src/internal.h": header, "src/ext.c": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_shim_in_another_header_is_not_flagged(build_sdist: Builder) -> None:
+    header = "#define PyWeakref_GetObject(ref) my_weakref_get(ref)\n"
+    source = '#include "compat.h"\nPyWeakref_GetObject(ref);\n'
+    info = make_info(build_sdist, {"src/compat.h": header, "src/ext.c": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_in_tests_directory_is_not_flagged(build_sdist: Builder) -> None:
+    info = make_info(build_sdist, {"tests/capi/ext.c": "PyWeakref_GetObject(ref);\n"})
+
+    assert removed(info) == []
+
+
+def test_limited_api_define_behind_cython_switch_is_not_flagged(build_sdist: Builder) -> None:
+    source = "#if CYTHON_LIMITED_API\n#define Py_LIMITED_API 0x030B0000\n#endif\n"
+    info = make_info(build_sdist, {"src/mod.c": source})
+
+    assert limited(info, python=(3, 14)) == []

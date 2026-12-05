@@ -37,7 +37,19 @@ REMOVED_GUARDS = (
     "CYTHON_",
     "PYPY_VERSION",
 )
-LIMITED_API_GUARDS = ("Py_GIL_DISABLED", "PY_VERSION_HEX")
+LIMITED_API_GUARDS = ("Py_GIL_DISABLED", "PY_VERSION_HEX", "CYTHON_")
+# Sources under these directories are usually not compiled into the wheel.
+UNBUILT_DIRECTORIES = {
+    "test",
+    "tests",
+    "testing",
+    "doc",
+    "docs",
+    "example",
+    "examples",
+    "benchmarks",
+}
+_DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:[^\n]*\\\n)*[^\n]*)", re.M)
 
 # CPython 3.13 and 3.14 Include/Python.h has:
 # #if defined(Py_LIMITED_API) && defined(Py_GIL_DISABLED)
@@ -152,18 +164,36 @@ def _source_line(text: str, lineno: int) -> str:
     return ""
 
 
+def _built_sources(info: SdistInfo) -> list[tuple[str, str, str]]:
+    """Return (path, text, stripped text) for sources that are likely compiled."""
+    sources = []
+    for path in sorted(info.c_sources):
+        parts = path.lower().split("/")[:-1]
+        if any(part in UNBUILT_DIRECTORIES for part in parts):
+            continue
+        text = info.c_sources[path]
+        sources.append((path, text, _strip_comments_and_strings(text)))
+    return sources
+
+
 def _removed_api_hits(info: SdistInfo) -> list[CHit]:
     locations: dict[str, list[tuple[str, int, str]]] = {}
-    for path in sorted(info.c_sources):
-        text = info.c_sources[path]
-        stripped = _strip_comments_and_strings(text)
-        provided = {
-            symbol
-            for symbol in REMOVED_APIS
-            if re.search(rf"^\s*#\s*define\s+{re.escape(symbol)}\b", stripped, re.M)
-        }
+    sources = _built_sources(info)
+    # Symbols the package defines itself (compat shims), and macros that wrap a
+    # version check, such as #define MY_PY_AT_LEAST(x, y) (PY_VERSION_HEX >= ...).
+    provided: set[str] = set()
+    guard_names = list(REMOVED_GUARDS)
+    for _, _, stripped in sources:
+        for match in _DEFINE.finditer(stripped):
+            name, body = match.group(1), match.group(2)
+            if name in REMOVED_APIS:
+                provided.add(name)
+            elif any(word in body for word in REMOVED_GUARDS):
+                guard_names.append(name)
+    guard_words = tuple(guard_names)
+    for path, text, stripped in sources:
         for lineno, line, guards in _lines_with_guards(stripped):
-            if _is_guarded(guards, REMOVED_GUARDS):
+            if _is_guarded(guards, guard_words):
                 continue
             for symbol in REMOVED_APIS:
                 if symbol in provided:
@@ -291,9 +321,7 @@ def _setup_py_define_macros(text: str) -> list[int]:
 def _limited_api_c_hits(info: SdistInfo) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     pattern = re.compile(r"^\s*#\s*define\s+Py_LIMITED_API\b")
-    for path in sorted(info.c_sources):
-        text = info.c_sources[path]
-        stripped = _strip_comments_and_strings(text)
+    for path, text, stripped in _built_sources(info):
         for lineno, line, guards in _lines_with_guards(stripped):
             if not pattern.match(line):
                 continue
