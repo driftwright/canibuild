@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.8.0 (2026-12-05)
 
 - Hints for libraries a build checks for before compiling, when the message is
