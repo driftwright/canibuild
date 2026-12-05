@@ -12,7 +12,7 @@ from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from .model import Artifact, DirectSource, Pin
+from .model import Artifact, BuildPolicy, DirectSource, Pin
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -84,6 +84,144 @@ def load(path: Path, env: dict[str, str] | None = None) -> list[Pin]:
     if format_name == "pylock":
         return _load_pylock(path, env)
     return _load_requirements(path, env, [])
+
+
+class _PolicyState:
+    """Mutable form of BuildPolicy while reading settings in order."""
+
+    def __init__(self) -> None:
+        self.no_binary_all = False
+        self.no_binary: set[str] = set()
+        self.no_build_all = False
+        self.no_build: set[str] = set()
+        self.origins: list[str] = []
+
+    def signature(self) -> tuple[bool, frozenset[str], bool, frozenset[str]]:
+        return (
+            self.no_binary_all,
+            frozenset(self.no_binary),
+            self.no_build_all,
+            frozenset(self.no_build),
+        )
+
+    def add_origin(self, origin: str) -> None:
+        if origin not in self.origins:
+            self.origins.append(origin)
+
+    def build(self) -> BuildPolicy:
+        return BuildPolicy(
+            no_binary_all=self.no_binary_all,
+            no_binary=frozenset(self.no_binary),
+            no_build_all=self.no_build_all,
+            no_build=frozenset(self.no_build),
+            origins=tuple(self.origins),
+        )
+
+    def set_option(self, option: str, value: str) -> None:
+        for item in value.split(","):
+            name = item.strip()
+            if not name:
+                continue
+            lowered = name.lower()
+            if option == "no-binary":
+                if lowered == ":all:":
+                    self.no_binary_all = True
+                elif lowered == ":none:":
+                    self.no_binary_all = False
+                    self.no_binary.clear()
+                else:
+                    key = str(canonicalize_name(name))
+                    self.no_binary.add(key)
+                    self.no_build.discard(key)
+            else:
+                if lowered == ":all:":
+                    self.no_build_all = True
+                elif lowered == ":none:":
+                    self.no_build_all = False
+                    self.no_build.clear()
+                else:
+                    key = str(canonicalize_name(name))
+                    self.no_build.add(key)
+                    self.no_binary.discard(key)
+
+
+def _string_values(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def _apply_uv_policy(table: dict[str, object], origin: str, state: _PolicyState) -> None:
+    before = state.signature()
+    if table.get("no-binary") is True:
+        state.no_binary_all = True
+    for name in _string_values(table.get("no-binary-package")):
+        state.no_binary.add(str(canonicalize_name(name)))
+    if table.get("no-build") is True:
+        state.no_build_all = True
+    for name in _string_values(table.get("no-build-package")):
+        state.no_build.add(str(canonicalize_name(name)))
+    if state.signature() != before:
+        state.add_origin(origin)
+
+
+def _apply_pip_policy(table: dict[str, object], origin: str, state: _PolicyState) -> None:
+    before = state.signature()
+    for key, value in table.items():
+        if key == "no-binary":
+            for item in _string_values(value):
+                state.set_option("no-binary", item)
+        elif key == "only-binary":
+            for item in _string_values(value):
+                state.set_option("only-binary", item)
+        elif key == "no-build" and value is True:
+            state.no_build_all = True
+    if state.signature() != before:
+        state.add_origin(origin)
+
+
+def _read_policy_tomls(directory: Path, *, uv_lock: bool, state: _PolicyState) -> None:
+    pyproject = directory / "pyproject.toml"
+    if pyproject.exists():
+        data = _load_toml(pyproject)
+        tool = data.get("tool")
+        table = tool.get("uv") if isinstance(tool, dict) else None
+        if isinstance(table, dict):
+            if uv_lock:
+                _apply_uv_policy(table, "pyproject.toml [tool.uv]", state)
+            else:
+                pip = table.get("pip")
+                if isinstance(pip, dict):
+                    _apply_pip_policy(pip, "pyproject.toml [tool.uv.pip]", state)
+    uv_toml = directory / "uv.toml"
+    if uv_toml.exists():
+        data = _load_toml(uv_toml)
+        if uv_lock:
+            _apply_uv_policy(data, "uv.toml", state)
+        else:
+            pip = data.get("pip")
+            if isinstance(pip, dict):
+                _apply_pip_policy(pip, "uv.toml [pip]", state)
+
+
+def build_policy(path: Path) -> BuildPolicy:
+    """Read the no-binary and no-build settings that apply to a lockfile.
+
+    uv.lock reads ``[tool.uv]`` in pyproject.toml and the top level of uv.toml.
+    pylock and requirements read ``[tool.uv.pip]`` / ``[pip]``. Requirements files
+    add their own ``--no-binary`` / ``--only-binary`` options, including included
+    files, in file order. Precedence is handled by BuildPolicy itself: an explicit
+    package beats the opposite ``:all:`` setting.
+    """
+    path = Path(path)
+    state = _PolicyState()
+    format_name = detect_format(path)
+    _read_policy_tomls(path.parent, uv_lock=format_name == "uv.lock", state=state)
+    if format_name == "requirements":
+        _read_requirements_policy(path, state, [])
+    return state.build()
 
 
 def _load_toml(path: Path) -> dict[str, object]:
@@ -612,6 +750,60 @@ def _ignored_option(text: str) -> bool:
     if name in _OPTION_NAMES:
         return True
     return first.startswith(("-c", "-i", "-f")) and len(first) > 2
+
+
+def _requirements_options(text: str) -> list[tuple[str, str]]:
+    """Read whole-line --no-binary / --only-binary options from one line."""
+    tokens = text.split()
+    if not tokens:
+        return []
+    first = tokens[0].split("=", 1)[0]
+    if first not in {"--no-binary", "--only-binary"}:
+        return []
+    options: list[tuple[str, str]] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith("--no-binary="):
+            options.append(("no-binary", token.split("=", 1)[1]))
+            index += 1
+        elif token.startswith("--only-binary="):
+            options.append(("only-binary", token.split("=", 1)[1]))
+            index += 1
+        elif token == "--no-binary":
+            if index + 1 < len(tokens):
+                options.append(("no-binary", tokens[index + 1]))
+            index += 2
+        elif token == "--only-binary":
+            if index + 1 < len(tokens):
+                options.append(("only-binary", tokens[index + 1]))
+            index += 2
+        else:
+            index += 1
+    return options
+
+
+def _read_requirements_policy(path: Path, state: _PolicyState, stack: list[Path]) -> None:
+    resolved = path.resolve()
+    if resolved in stack:
+        raise LockfileError(f"{path}: recursive -r include")
+    stack.append(resolved)
+    try:
+        for _, logical in _logical_lines(path):
+            text = _strip_comment(logical).strip()
+            if not text:
+                continue
+            include = _include_target(text)
+            if include is not None:
+                _read_requirements_policy(path.parent / include, state, stack)
+                continue
+            options = _requirements_options(text)
+            if options:
+                for option, value in options:
+                    state.set_option(option, value)
+                state.add_origin(path.name)
+    finally:
+        stack.pop()
 
 
 def _editable_value(text: str) -> str | None:

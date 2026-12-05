@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from canibuild.model import DirectSource
+from canibuild.model import BuildPolicy, DirectSource
 
 
 def test_git_requirement_and_description() -> None:
@@ -43,3 +43,42 @@ def test_url_requirement_with_subdirectory() -> None:
         "pkg @ https://example.test/source.tar.gz#subdirectory=sub"
     )
     assert source.describe() == "url https://example.test/source.tar.gz"
+
+
+def test_build_policy_precedence_and_canonical_names() -> None:
+    policy = BuildPolicy(
+        no_binary_all=True,
+        no_build_all=True,
+        no_binary=frozenset({"src", "both"}),
+        no_build=frozenset({"bin", "both"}),
+    )
+
+    assert policy.forbids_wheels("Src") is True
+    assert policy.forbids_builds("Src") is False
+    assert policy.forbids_wheels("bin") is False
+    assert policy.forbids_builds("bin") is True
+    assert policy.forbids_wheels("both") is True
+    assert policy.forbids_builds("both") is True
+    assert policy.forbids_wheels("other") is True
+    assert policy.forbids_builds("other") is True
+
+
+def test_build_policy_merge_and_describe() -> None:
+    first = BuildPolicy(
+        no_binary_all=True,
+        origins=("pyproject.toml [tool.uv]",),
+    )
+    second = BuildPolicy(
+        no_build=frozenset({"numpy", "scipy"}),
+        origins=("--no-build", "pyproject.toml [tool.uv]"),
+    )
+
+    merged = first.merge(second)
+
+    assert merged.no_binary_all is True
+    assert merged.no_build == frozenset({"numpy", "scipy"})
+    assert merged.origins == ("pyproject.toml [tool.uv]", "--no-build")
+    assert merged.describe() == (
+        "no-binary: :all:; no-build: numpy, scipy (from pyproject.toml [tool.uv], --no-build)"
+    )
+    assert BuildPolicy().describe() is None

@@ -70,6 +70,76 @@ class DirectSource:
 
 
 @dataclass(frozen=True)
+class BuildPolicy:
+    """Settings that force packages to build from source, or forbid building them.
+
+    A package named explicitly in ``no_binary`` wins over ``no_build_all``, and one
+    named explicitly in ``no_build`` wins over ``no_binary_all``. A package named in
+    both explicit sets is both forced to source and forbidden to build.
+    """
+
+    no_binary_all: bool = False
+    no_binary: frozenset[str] = frozenset()
+    no_build_all: bool = False
+    no_build: frozenset[str] = frozenset()
+    origins: tuple[str, ...] = ()
+
+    @staticmethod
+    def _canonical(name: str) -> str:
+        from packaging.utils import canonicalize_name
+
+        return str(canonicalize_name(name))
+
+    def forbids_wheels(self, name: str) -> bool:
+        """Return whether wheels are disabled for a package."""
+        key = self._canonical(name)
+        if key in self.no_binary:
+            return True
+        if self.no_binary_all:
+            return key not in self.no_build
+        return False
+
+    def forbids_builds(self, name: str) -> bool:
+        """Return whether building from source is forbidden for a package."""
+        key = self._canonical(name)
+        if key in self.no_build:
+            return True
+        if self.no_build_all:
+            return key not in self.no_binary
+        return False
+
+    def merge(self, other: BuildPolicy) -> BuildPolicy:
+        """Combine two policies, keeping every restriction from both."""
+        origins = list(self.origins)
+        for origin in other.origins:
+            if origin not in origins:
+                origins.append(origin)
+        return BuildPolicy(
+            no_binary_all=self.no_binary_all or other.no_binary_all,
+            no_binary=self.no_binary | other.no_binary,
+            no_build_all=self.no_build_all or other.no_build_all,
+            no_build=self.no_build | other.no_build,
+            origins=tuple(origins),
+        )
+
+    def describe(self) -> str | None:
+        """Return a short human-readable summary, or None when nothing is set."""
+        parts: list[str] = []
+        binary = ([":all:"] if self.no_binary_all else []) + sorted(self.no_binary)
+        if binary:
+            parts.append("no-binary: " + ", ".join(binary))
+        build = ([":all:"] if self.no_build_all else []) + sorted(self.no_build)
+        if build:
+            parts.append("no-build: " + ", ".join(build))
+        if not parts:
+            return None
+        text = "; ".join(parts)
+        if self.origins:
+            text += f" (from {', '.join(self.origins)})"
+        return text
+
+
+@dataclass(frozen=True)
 class Pin:
     """One pinned dependency read from a lockfile.
 

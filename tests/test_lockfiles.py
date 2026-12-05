@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from canibuild.lockfiles import LockfileError, detect_format, load
+from canibuild.lockfiles import LockfileError, build_policy, detect_format, load
 from canibuild.model import Artifact, DirectSource
 from canibuild.target import Target
 
@@ -359,3 +359,90 @@ def test_requirements_reads_direct_sources(tmp_path: Path) -> None:
     assert by_name["sub"].direct == DirectSource(
         "git", "https://example.test/repo.git", "rev", "packages/one"
     )
+
+
+def test_uv_lock_policy_reads_pyproject_and_uv_toml(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text("version = 1\n")
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.uv]\n"
+        "no-binary = true\n"
+        'no-binary-package = ["Foo_Bar"]\n'
+        'no-build-package = ["numpy"]\n'
+    )
+    (tmp_path / "uv.toml").write_text("no-build = true\n")
+
+    policy = build_policy(lock)
+
+    assert policy.no_binary_all is True
+    assert policy.no_binary == frozenset({"foo-bar"})
+    assert policy.no_build_all is True
+    assert policy.no_build == frozenset({"numpy"})
+    assert policy.origins == ("pyproject.toml [tool.uv]", "uv.toml")
+
+
+def test_pylock_policy_reads_pip_tables(tmp_path: Path) -> None:
+    lock = tmp_path / "pylock.toml"
+    lock.write_text('lock-version = "1.0"\npackages = []\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.uv.pip]\nno-binary = [":all:"]\n')
+    (tmp_path / "uv.toml").write_text('[pip]\nonly-binary = ["foo"]\n')
+
+    policy = build_policy(lock)
+
+    assert policy.no_binary_all is True
+    assert policy.no_build == frozenset({"foo"})
+    assert policy.origins == ("pyproject.toml [tool.uv.pip]", "uv.toml [pip]")
+    assert policy.forbids_wheels("foo") is False
+    assert policy.forbids_builds("foo") is True
+
+
+def test_requirements_policy_options_follow_file_order(tmp_path: Path) -> None:
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("--only-binary :all:\n--no-binary foo\n")
+
+    policy = build_policy(requirements)
+
+    assert policy.no_build_all is True
+    assert policy.no_binary == frozenset({"foo"})
+    assert policy.origins == ("requirements.txt",)
+    assert policy.forbids_wheels("foo") is True
+    assert policy.forbids_builds("foo") is False
+    assert policy.forbids_wheels("bar") is False
+    assert policy.forbids_builds("bar") is True
+
+
+def test_requirements_policy_options_include(tmp_path: Path) -> None:
+    included = tmp_path / "more.txt"
+    included.write_text("--no-binary=foo,Bar\n")
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("-r more.txt\n--only-binary baz\n")
+
+    policy = build_policy(requirements)
+
+    assert policy.no_binary == frozenset({"foo", "bar"})
+    assert policy.no_build == frozenset({"baz"})
+    assert policy.origins == ("more.txt", "requirements.txt")
+
+
+def test_requirements_policy_none_clears_only_that_option(tmp_path: Path) -> None:
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(
+        "--no-binary foo\n--no-binary :none:\n--no-binary bar\n"
+        "--only-binary baz\n--only-binary :none:\n"
+    )
+
+    policy = build_policy(requirements)
+
+    assert policy.no_binary == frozenset({"bar"})
+    assert policy.no_build == frozenset()
+    assert policy.no_binary_all is False
+    assert policy.no_build_all is False
+
+
+def test_invalid_policy_toml_raises(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text("version = 1\n")
+    (tmp_path / "pyproject.toml").write_text("[tool.uv\n")
+
+    with pytest.raises(LockfileError):
+        build_policy(lock)
