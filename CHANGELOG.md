@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `c-api-removed` also flags the `PyArena` type, removed from the public C API in
+  3.10, and `PyFutureFeatures`, removed in 3.13. When several removed symbols are
+  present, the finding cites a type in a header first and lists the others, so
+  `--verify` matches the first compiler error. typed-ast 1.4.1 was
+  `fails-differently` on 3.15 because it failed on `PyArena`, not the cited
+  `PyImport_ImportModuleNoBlock`; 1.5.4 failed on `PyFutureFeatures`. A vendored
+  `typedef` still counts as the package providing the name.
+- `free-threading-limited-api` also reports a `bdist_wheel.get_tag()` that
+  hard-codes an `abi3` tag even when the limited API is skipped on the
+  free-threaded build. That finding also applies on 3.15t, where `abi3` is still
+  not installable (`abi3t` is). tree-sitter 0.25-era sdists compiled on 3.14t and
+  then failed to install the `cp310-abi3` wheel; `--verify` confirms that against
+  "is not compatible with the current Python".
+
 ## 0.9.8 (2026-12-05)
 
 - An import inside an `except` block is a warning, like an import inside a function,

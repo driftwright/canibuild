@@ -460,3 +460,134 @@ def test_limited_api_define_behind_an_unset_switch_is_not_flagged(build_sdist: B
     source = "#ifdef USE_STABLE_ABI\n#define Py_LIMITED_API 0x03080000\n#endif\n"
 
     assert limited(make_info(build_sdist, {"src/mod.c": source}), python=(3, 14)) == []
+
+
+def test_removed_type_is_cited_ahead_of_a_later_call(build_sdist: Builder) -> None:
+    # typed-ast 1.4.1 on 3.15 fails first on PyArena, not PyImport_ImportModuleNoBlock.
+    files = {
+        "ast27/Include/asdl.h": "asdl_seq *asdl_seq_new(Py_ssize_t size, PyArena *arena);\n",
+        "ast27/Include/compile.h": (
+            "PyAPI_FUNC(PyFutureFeatures *) PyFuture_FromAST(struct _mod *, const char *);\n"
+        ),
+        "ast27/Custom/typed_ast.c": ('#include "asdl.h"\nint parse(PyArena *arena);\n'),
+        "ast27/Parser/tokenizer.c": (
+            '#include "asdl.h"\n#include "compile.h"\nio = PyImport_ImportModuleNoBlock("io");\n'
+        ),
+    }
+    info = make_info(build_sdist, files)
+
+    hits = removed(info, python=(3, 15))
+    assert len(hits) == 1
+    assert hits[0].rule == "c-api-removed"
+    assert "uses PyArena" in hits[0].message
+    assert "Python 3.10" in hits[0].message
+    assert "also uses PyFutureFeatures" in hits[0].message
+    assert "also calls PyImport_ImportModuleNoBlock" in hits[0].message
+    assert hits[0].evidence[0].startswith("ast27/Include/asdl.h:")
+
+    hits_312 = removed(info, python=(3, 12))
+    assert len(hits_312) == 1
+    assert "uses PyArena" in hits_312[0].message
+    assert "PyFutureFeatures" not in hits_312[0].message
+    assert "PyImport_ImportModuleNoBlock" not in hits_312[0].message
+    assert removed(info, python=(3, 9)) == []
+
+
+def test_vendored_pyarena_typedef_is_not_flagged(build_sdist: Builder) -> None:
+    # typed-ast 1.5.4 vendors PyArena and fails first on PyFutureFeatures.
+    files = {
+        "ast27/Include/pycore_pyarena.h": "typedef struct _arena PyArena;\n",
+        "ast27/Include/pyarena.h": '#include "pycore_pyarena.h"\n',
+        "ast27/Include/asdl.h": (
+            '#include "pyarena.h"\nasdl_seq *asdl_seq_new(Py_ssize_t size, PyArena *arena);\n'
+        ),
+        "ast27/Include/compile.h": (
+            "PyAPI_FUNC(PyFutureFeatures *) PyFuture_FromAST(struct _mod *, const char *);\n"
+        ),
+        "ast27/Parser/tokenizer.c": (
+            '#include "asdl.h"\n#include "compile.h"\nio = PyImport_ImportModuleNoBlock("io");\n'
+        ),
+    }
+    info = make_info(build_sdist, files)
+
+    hits = removed(info, python=(3, 15))
+    assert len(hits) == 1
+    assert "uses PyFutureFeatures" in hits[0].message
+    assert "Python 3.13" in hits[0].message
+    assert "PyArena" not in hits[0].message
+    assert "also calls PyImport_ImportModuleNoBlock" in hits[0].message
+    assert hits[0].evidence[0].startswith("ast27/Include/compile.h:")
+    assert removed(info, python=(3, 12)) == []
+
+
+_TREE_SITTER_SETUP = (
+    "from setuptools import Extension, setup\n"
+    "from sysconfig import get_config_var\n"
+    "from wheel.bdist_wheel import bdist_wheel\n"
+    "macros = [('PY_SSIZE_T_CLEAN', None)]\n"
+    "if limited_api := not get_config_var('Py_GIL_DISABLED'):\n"
+    "    macros.append(('Py_LIMITED_API', '0x030A0000'))\n"
+    "class BdistWheel(bdist_wheel):\n"
+    "    def get_tag(self):\n"
+    "        python, abi, platform = super().get_tag()\n"
+    "        if python.startswith('cp'):\n"
+    "            python, abi = 'cp310', 'abi3'\n"
+    "        return python, abi, platform\n"
+    "setup(\n"
+    "    ext_modules=[Extension('_binding', ['binding.c'], define_macros=macros, "
+    "py_limited_api=limited_api)],\n"
+    "    cmdclass={'bdist_wheel': BdistWheel},\n"
+    ")\n"
+)
+
+
+def test_forced_abi3_tag_is_flagged_when_limited_api_is_skipped(build_sdist: Builder) -> None:
+    info = make_info(build_sdist, {"setup.py": _TREE_SITTER_SETUP, "binding.c": "int x;\n"})
+
+    hits = limited(info, (3, 14))
+    assert [hit.rule for hit in hits] == ["free-threading-limited-api"]
+    assert "tags the built wheel as abi3" in hits[0].message
+    assert "get_tag" in hits[0].message
+    assert hits[0].evidence[0].startswith("setup.py:")
+    assert "abi3" in hits[0].evidence[0]
+    # A hard-coded abi3 tag is also unusable on 3.15t (PEP 803 needs abi3t).
+    hits_315t = limited(info, (3, 15))
+    assert [hit.rule for hit in hits_315t] == ["free-threading-limited-api"]
+    assert "tags the built wheel as abi3" in hits_315t[0].message
+    assert limited(info, (3, 14), free_threaded=False) == []
+    assert limited(info, (3, 15), free_threaded=False) == []
+
+
+def test_forced_abi3_tag_is_not_flagged_when_get_tag_checks_gil(build_sdist: Builder) -> None:
+    setup = _TREE_SITTER_SETUP.replace(
+        "if python.startswith('cp'):",
+        "if python.startswith('cp') and not get_config_var('Py_GIL_DISABLED'):",
+    )
+    info = make_info(build_sdist, {"setup.py": setup, "binding.c": "int x;\n"})
+
+    assert limited(info, (3, 14)) == []
+
+
+def test_unguarded_limited_api_is_preferred_over_a_forced_abi3_tag(build_sdist: Builder) -> None:
+    # tree-sitter 0.23-era: always sets Py_LIMITED_API, and also force-tags abi3.
+    setup = (
+        "from setuptools import Extension, setup\n"
+        "from wheel.bdist_wheel import bdist_wheel\n"
+        "class BdistWheel(bdist_wheel):\n"
+        "    def get_tag(self):\n"
+        "        python, abi, platform = super().get_tag()\n"
+        "        if python.startswith('cp'):\n"
+        "            python, abi = 'cp39', 'abi3'\n"
+        "        return python, abi, platform\n"
+        "setup(\n"
+        "    ext_modules=[Extension('_binding', ['binding.c'], "
+        "define_macros=[('Py_LIMITED_API', '0x03090000')], py_limited_api=True)],\n"
+        "    cmdclass={'bdist_wheel': BdistWheel},\n"
+        ")\n"
+    )
+    info = make_info(build_sdist, {"setup.py": setup, "binding.c": "int x;\n"})
+
+    hits = limited(info, (3, 14))
+    assert [hit.rule for hit in hits] == ["free-threading-limited-api"]
+    assert "builds with the limited C API" in hits[0].message
+    assert "tags the built wheel" not in hits[0].message

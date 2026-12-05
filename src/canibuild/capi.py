@@ -17,6 +17,9 @@ class RemovedApi:
     since: tuple[int, int]
     replacement: str
     phrase: str = "removed"
+    # "call" is a function-like use (name followed by '('). "type" is a type name
+    # such as PyArena, which fails as "unknown type name" before later calls do.
+    form: str = "call"
 
 
 # Removed in Python 3.15:
@@ -50,6 +53,24 @@ REMOVED_APIS: dict[str, RemovedApi] = {
         "PyInterpreterState_Get",
         phrase="removed from the public C API",
     ),
+    # pyarena.h left the public headers in 3.10 (bpo-43244 / gh-87410). typed-ast
+    # 1.4.1 still uses the PyArena type and fails first with "unknown type name
+    # 'PyArena'". 1.5.x vendors a typedef, which the provided-type check skips.
+    "PyArena": RemovedApi(
+        (3, 10),
+        "a local typedef or the internal C API",
+        phrase="removed from the public C API",
+        form="type",
+    ),
+    # PyFutureFeatures moved to the internal C API and was renamed
+    # _PyFutureFeatures in 3.13 (gh-117411). typed-ast 1.5.4 fails first with
+    # "unknown type name 'PyFutureFeatures'" on 3.13+.
+    "PyFutureFeatures": RemovedApi(
+        (3, 13),
+        "_PyFutureFeatures",
+        phrase="removed from the public C API",
+        form="type",
+    ),
 }
 
 REMOVED_GUARDS = (
@@ -77,6 +98,13 @@ UNBUILT_DIRECTORIES = {
 HEADER_SUFFIXES = (".h", ".hpp")
 _INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
 _DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:[^\n]*\\\n)*[^\n]*)", re.M)
+# typedef struct _arena PyArena;
+_TYPEDEF_SIMPLE = re.compile(r"typedef\s+[^;{}]*\b([A-Za-z_][A-Za-z0-9_]*)\s*;")
+# typedef struct { ... } PyArena;
+_TYPEDEF_BRACED = re.compile(
+    r"typedef\s+(?:struct|union|enum)\s*\{[^{}]*\}\s*([A-Za-z_][A-Za-z0-9_]*)\s*;",
+    re.S,
+)
 
 # CPython 3.13 and 3.14 Include/Python.h has:
 # #if defined(Py_LIMITED_API) && defined(Py_GIL_DISABLED)
@@ -385,6 +413,27 @@ def _source_line(text: str, lineno: int) -> str:
     return ""
 
 
+def _provided_typedefs(text: str) -> set[str]:
+    """Type names the sdist declares itself, such as a vendored PyArena typedef."""
+    names = {match.group(1) for match in _TYPEDEF_SIMPLE.finditer(text)}
+    names.update(match.group(1) for match in _TYPEDEF_BRACED.finditer(text))
+    return names
+
+
+def _symbol_in_line(symbol: str, form: str, line: str) -> bool:
+    escaped = re.escape(symbol)
+    if form == "type":
+        return bool(re.search(rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])", line))
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){escaped}\s*\(", line))
+
+
+def _api_clause(symbol: str, api: RemovedApi, path: str | None = None) -> str:
+    verb = "uses" if api.form == "type" else "calls"
+    major, minor = api.since
+    head = f"{path} {verb}" if path is not None else f"{verb}"
+    return f"{head} {symbol}, which Python {major}.{minor} {api.phrase} (use {api.replacement})"
+
+
 def _built_sources(info: SdistInfo) -> list[tuple[str, str, str]]:
     """Return (path, text, stripped text) for sources that are likely compiled.
 
@@ -466,6 +515,9 @@ def _removed_api_hits(info: SdistInfo, python: tuple[int, int]) -> list[CHit]:
                 # A version check in a macro, or a macro only defined on some versions;
                 # SWIG defines SWIG_PYTHON_SLOW_GETSET_THIS under #if PY_VERSION_HEX.
                 guard_names.append(name)
+        for name in _provided_typedefs(stripped):
+            if name in apis:
+                provided.add(name)
     guard_words = tuple(guard_names)
     # Macros the build might set: defined in a source, or named in a build script.
     scripts = "\n".join(info.files.values())
@@ -475,32 +527,63 @@ def _removed_api_hits(info: SdistInfo, python: tuple[int, int]) -> list[CHit]:
                 continue
             if any(_opt_in(guard, defined, scripts) for guard in guards):
                 continue
-            for symbol in apis:
+            for symbol, api in apis.items():
                 if symbol in provided:
                     continue
-                if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}\s*\(", line):
+                if not _symbol_in_line(symbol, api.form, line):
                     continue
                 evidence = f"{path}:{lineno}: {_source_line(text, lineno)}"
                 locations.setdefault(symbol, []).append((path, lineno, evidence))
-    hits: list[CHit] = []
-    for symbol in sorted(locations):
-        found = locations[symbol]
-        path = found[0][0]
-        api = apis[symbol]
-        evidence_items = tuple(item[2] for item in found[:3])
-        major, minor = api.since
-        hits.append(
-            CHit(
-                rule="c-api-removed",
-                message=(
-                    f"{path} calls {symbol}, which Python {major}.{minor} {api.phrase} "
-                    f"(use {api.replacement}); the extension won't compile with "
-                    "current compilers, or won't import with older ones"
-                ),
-                evidence=evidence_items,
-            )
+    if not locations:
+        return []
+
+    # Prefer types in headers: those are the first compiler errors (unknown type
+    # name) when a later call such as PyImport_ImportModuleNoBlock is also present.
+    # Use the best location of each symbol, not the first time we saw it, so a
+    # PyArena use in a .c file does not hide the asdl.h type that actually fails first.
+    def best_location(symbol: str) -> tuple[str, int, str]:
+        return min(
+            locations[symbol],
+            key=lambda item: (
+                0 if item[0].lower().endswith(HEADER_SUFFIXES) else 1,
+                item[0].lower(),
+                item[1],
+            ),
         )
-    return hits
+
+    def sort_key(symbol: str) -> tuple[int, int, str, int, str]:
+        path, lineno, _ = best_location(symbol)
+        api = apis[symbol]
+        return (
+            0 if api.form == "type" else 1,
+            0 if path.lower().endswith(HEADER_SUFFIXES) else 1,
+            path.lower(),
+            lineno,
+            symbol,
+        )
+
+    ordered = sorted(locations, key=sort_key)
+    lead = ordered[0]
+    lead_path = best_location(lead)[0]
+    message = _api_clause(lead, apis[lead], lead_path)
+    for symbol in ordered[1:]:
+        message += f"; also {_api_clause(symbol, apis[symbol])}"
+    message += (
+        "; the extension won't compile with current compilers, or won't import with older ones"
+    )
+    if len(ordered) == 1:
+        ranked = sorted(
+            locations[lead],
+            key=lambda item: (
+                0 if item[0].lower().endswith(HEADER_SUFFIXES) else 1,
+                item[0].lower(),
+                item[1],
+            ),
+        )
+        evidence_items = tuple(item[2] for item in ranked[:3])
+    else:
+        evidence_items = tuple(best_location(symbol)[2] for symbol in ordered[:3])
+    return [CHit(rule="c-api-removed", message=message, evidence=evidence_items)]
 
 
 def _call_name(node: ast.expr) -> str | None:
@@ -600,6 +683,93 @@ def _setup_py_define_macros(text: str) -> list[int]:
     return found
 
 
+def _cmdclass_bdist_wheel(tree: ast.AST) -> str | None:
+    """Return the class name bound to cmdclass['bdist_wheel'], if it's a Name."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _call_name(node.func) != "setup":
+            continue
+        for keyword in node.keywords:
+            if keyword.arg != "cmdclass" or not isinstance(keyword.value, ast.Dict):
+                continue
+            for key, value in zip(keyword.value.keys, keyword.value.values, strict=False):
+                if _literal_string(key) == "bdist_wheel" and isinstance(value, ast.Name):
+                    return value.id
+    return None
+
+
+def _mentions_gil_disabled(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        if isinstance(child, ast.Constant) and child.value == "Py_GIL_DISABLED":
+            return True
+        if isinstance(child, ast.Name) and child.id == "Py_GIL_DISABLED":
+            return True
+    return False
+
+
+def _abi3_tag_lines(function: ast.AST) -> list[int]:
+    """Line numbers of a literal 'abi3' used as a wheel tag in get_tag()."""
+    lines: list[int] = []
+    for child in ast.walk(function):
+        values: list[ast.AST] = []
+        if isinstance(child, ast.Assign):
+            values.append(child.value)
+        elif isinstance(child, ast.AnnAssign) and child.value is not None:
+            values.append(child.value)
+        elif isinstance(child, ast.Return) and child.value is not None:
+            values.append(child.value)
+        for value in values:
+            candidates = value.elts if isinstance(value, ast.Tuple) else [value]
+            for element in candidates:
+                if isinstance(element, ast.Constant) and element.value == "abi3":
+                    lines.append(element.lineno)
+    return lines
+
+
+def _setup_py_has_extension(text: str) -> bool:
+    try:
+        tree = ast.parse(text, filename="setup.py")
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, ast.Call) and _call_name(node.func) == "Extension"
+        for node in ast.walk(tree)
+    )
+
+
+def _setup_py_forced_abi3_tag(text: str) -> list[int]:
+    """Lines where bdist_wheel.get_tag() hard-codes the abi3 tag.
+
+    tree-sitter 0.25-era setup.py files skip Py_LIMITED_API when
+    Py_GIL_DISABLED is set, so the extension compiles, but get_tag() still
+    returns ('cp310', 'abi3', ...). The wheel then will not install on
+    free-threaded 3.13 or 3.14. A get_tag() that mentions Py_GIL_DISABLED is
+    left alone, so a tag that is skipped on the free-threaded build is not
+    flagged.
+    """
+    try:
+        tree = ast.parse(text, filename="setup.py")
+    except SyntaxError:
+        return []
+    wanted = _cmdclass_bdist_wheel(tree)
+    if wanted is None:
+        return []
+    found: list[int] = []
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        if wanted is not None and node.name != wanted:
+            continue
+        for item in node.body:
+            if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if item.name != "get_tag":
+                continue
+            if _mentions_gil_disabled(item):
+                continue
+            found.extend(_abi3_tag_lines(item))
+    return found
+
+
 def _limited_api_c_hits(info: SdistInfo) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     pattern = re.compile(r"^\s*#\s*define\s+Py_LIMITED_API\b")
@@ -623,7 +793,11 @@ def _limited_api_c_hits(info: SdistInfo) -> list[tuple[str, str]]:
 
 
 def _free_threading_hit(info: SdistInfo, python: tuple[int, int]) -> CHit | None:
-    if python not in FREETHREADING_LIMITED:
+    # 3.13 and 3.14 reject the limited API on free-threaded builds. 3.15 added
+    # abi3t, so the limited API can compile there, but a hard-coded abi3 tag
+    # still will not install on 3.15t.
+    limited_rejected = python in FREETHREADING_LIMITED
+    if not limited_rejected and python != (3, 15):
         return None
     where: list[str] = []
     evidence: list[str] = []
@@ -649,15 +823,33 @@ def _free_threading_hit(info: SdistInfo, python: tuple[int, int]) -> CHit | None
         where.append(description)
         evidence.append(location)
 
-    if not where:
+    if limited_rejected and where:
+        return CHit(
+            rule="free-threading-limited-api",
+            message=(
+                f"builds with the limited C API ({', '.join(where)}), which free-threaded "
+                "Python 3.13 and 3.14 can't compile"
+            ),
+            evidence=tuple(evidence),
+        )
+
+    setup_py = info.setup_py
+    if setup_py is None:
         return None
+    if not (info.has_native_sources or _setup_py_has_extension(setup_py)):
+        return None
+    tag_lines = _setup_py_forced_abi3_tag(setup_py)
+    if not tag_lines:
+        return None
+    line = tag_lines[0]
     return CHit(
         rule="free-threading-limited-api",
         message=(
-            f"builds with the limited C API ({', '.join(where)}), which free-threaded "
-            "Python 3.13 and 3.14 can't compile"
+            "tags the built wheel as abi3 (bdist_wheel.get_tag in setup.py) even "
+            "on the free-threaded build, so the wheel is not installable on "
+            "free-threaded Python 3.13, 3.14, or 3.15 (3.15t needs abi3t)"
         ),
-        evidence=tuple(evidence),
+        evidence=(f"setup.py:{line}: {_source_line(setup_py, line)}",),
     )
 
 

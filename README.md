@@ -84,8 +84,8 @@ imports, and parses them with `ast`. It never runs code from a package.
 | `distutils` | `setup.py` imports `distutils` on Python 3.12+ and setuptools isn't in the build, or the build pins setuptools older than 60, which is the first release that provides distutils after it left the standard library |
 | `missing-build-requires` | `setup.py` imports a module at top level (such as `torch` or `numpy`) that the sdist doesn't declare in `build-system.requires`, so the isolated build can't import it |
 | `no-installable-file` | there is no wheel for the target and no sdist |
-| `c-api-removed` | A C or C++ source calls a function that no longer compiles on the target: APIs [Python 3.15 removed](https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis), such as `PyWeakref_GetObject`, or `_PyInterpreterState_Get`, which [left the public C API in 3.13](https://github.com/python/cpython/issues/106320), outside any version check |
-| `free-threading-limited-api` | free-threaded 3.13t or 3.14t: the build enables the limited C API (`py_limited_api` in `setup.cfg` or `setup.py`, or `Py_LIMITED_API` defined in a source file or `define_macros`), which [these builds reject](https://github.com/python/cpython/issues/111506) |
+| `c-api-removed` | A C or C++ source uses a symbol that no longer compiles on the target: APIs [Python 3.15 removed](https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis), such as `PyWeakref_GetObject`; `_PyInterpreterState_Get` and `PyFutureFeatures`, which [left the public C API in 3.13](https://github.com/python/cpython/issues/106320); or `PyArena`, which [left in 3.10](https://github.com/python/cpython/issues/87410). When several are present, the finding cites the type or header use first, because that is the compiler error you actually see |
+| `free-threading-limited-api` | free-threaded 3.13t or 3.14t: the build enables the limited C API (`py_limited_api` in `setup.cfg` or `setup.py`, or `Py_LIMITED_API` defined in a source file or `define_macros`), which [these builds reject](https://github.com/python/cpython/issues/111506); or `bdist_wheel.get_tag()` hard-codes an `abi3` tag even when the limited API is skipped, so the wheel is built but will not install on 3.13t, 3.14t, or 3.15t |
 
 An import inside a `try: ... except ImportError` is ignored. An import inside a function
 or an `except` block is reported as a warning, since it fails only if that code runs
@@ -120,24 +120,38 @@ only `abi3t` wheels ([PEP 803](https://peps.python.org/pep-0803/)) do.
 
 Two checks read the C sources of packages that would be built:
 
-- `c-api-removed` looks for unguarded calls to C APIs that no longer compile on the
+- `c-api-removed` looks for unguarded uses of C APIs that no longer compile on the
   target. That includes the functions listed under "Removed C APIs" in What's New in
-  Python 3.15, and `_PyInterpreterState_Get`, which Python 3.13 removed from the public
+  Python 3.15, `_PyInterpreterState_Get`, which Python 3.13 removed from the public
   C API ([gh-106320](https://github.com/python/cpython/issues/106320); use
-  `PyInterpreterState_Get`). The `_PyInterpreterState_GET` macro is not the same name
-  and is not flagged. With GCC 14+ or Clang 16+ the build fails with an implicit
-  declaration error; older compilers build a module that fails on import. Calls are
-  skipped when they sit inside an `#if` on `PY_MINOR_VERSION`, `Py_LIMITED_API`,
+  `PyInterpreterState_Get`), `PyFutureFeatures`, also gone from the public headers
+  in 3.13 ([gh-117411](https://github.com/python/cpython/issues/117411)), and
+  `PyArena`, which left the public headers in 3.10
+  ([bpo-43244](https://github.com/python/cpython/issues/87410)). The
+  `_PyInterpreterState_GET` macro is not the same name and is not flagged. With
+  GCC 14+ or Clang 16+ a removed function fails with an implicit declaration error;
+  a removed type fails with "unknown type name". Older compilers may build a module
+  that fails on import. When more than one of these symbols is present, the finding
+  cites a type in a header first, then lists the others, so the cited name matches
+  the first compiler error (typed-ast 1.4.1 fails on `PyArena`, 1.5.4 on
+  `PyFutureFeatures`, not on `PyImport_ImportModuleNoBlock`). Uses are skipped when
+  they sit inside an `#if` on `PY_MINOR_VERSION`, `Py_LIMITED_API`,
   `PYPY_VERSION` or a Cython switch (or a macro defined from one of those), when a
   `PY_VERSION_HEX` comparison is false or cannot be decided for the whole target
-  minor, when the package defines the name itself (a compat header), and under
-  `tests/`, `docs/` and `examples/`. A comparison that holds on every build of the
-  target, such as `#if PY_VERSION_HEX >= 0x03080000` on 3.13, is still reported.
-  Comments and strings are ignored.
+  minor, when the package defines the name itself (a compat header or a vendored
+  `typedef`), and under `tests/`, `docs/` and `examples/`. A comparison that holds
+  on every build of the target, such as `#if PY_VERSION_HEX >= 0x03080000` on 3.13,
+  is still reported. Comments and strings are ignored.
 - `free-threading-limited-api` flags builds that turn on the limited API for 3.13t or
   3.14t. CPython 3.13 and 3.14 stop the compile with `#error "The limited API is not
   currently supported in the free-threaded build"`, and setuptools refuses
-  `py_limited_api` there. Settings behind a `Py_GIL_DISABLED` check are not reported.
+  `py_limited_api` there. Settings behind a `Py_GIL_DISABLED` check are not reported
+  as a compile failure. If `bdist_wheel.get_tag()` in `setup.py` still hard-codes an
+  `abi3` tag (and does not itself check `Py_GIL_DISABLED`), the same rule reports
+  that the wheel will be tagged `abi3` and will not install on 3.13t, 3.14t, or
+  3.15t (3.15t needs `abi3t`). Several tree-sitter 0.25-era sdists skip
+  `Py_LIMITED_API` on the free-threaded build, compile, and then fail at install
+  for this reason.
 
 For example, `pygame==2.6.1` on 3.15 (it calls `PyWeakref_GetObject` in
 `src_c/surface.c`), `psycopg2-binary==2.9.9` from 3.13 onward (it calls

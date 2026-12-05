@@ -73,6 +73,7 @@ _EXPECTED_TEXT = {
     "free-threading-limited-api": (
         "limited API is not currently supported",
         "incompatible with `Py_GIL_DISABLED`",
+        "is not compatible with the current Python",
     ),
 }
 
@@ -129,9 +130,10 @@ def _expected_texts(finding: Finding) -> tuple[str, ...] | None:
             top = match.group(1).split(".")[0]
             return (f"No module named '{top}'",)
     if finding.rule == "c-api-removed":
-        match = re.search(r"calls (\w+)", finding.message)
-        if match is not None:
-            return (match.group(1),)
+        # "uses PyArena" / "calls PyImport_..." / "also uses" / "also calls"
+        found = tuple(re.findall(r"(?:also )?(?:calls|uses) (\w+)", finding.message))
+        if found:
+            return found
     return None
 
 

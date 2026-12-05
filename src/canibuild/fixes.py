@@ -180,30 +180,38 @@ def fixes_for(
         )
         return tuple(fixes)
     if finding.rule == "c-api-removed":
-        match = re.search(r"calls (\w+)", finding.message)
-        symbol = match.group(1) if match is not None else "the removed C API"
+        match = re.search(r"(?:uses|calls) (\w+), which Python (\d+\.\d+)", finding.message)
+        if match is not None:
+            symbol, version = match.group(1), match.group(2)
+            verb = (
+                "uses" if re.search(rf"\buses {re.escape(symbol)}\b", finding.message) else "calls"
+            )
+        else:
+            symbol, version, verb = "the removed C API", "3.15", "calls"
         fixes.append(
             Fix(
                 tool="any",
                 summary=(
-                    "Use a Python version before 3.15 for this package, or a release "
-                    f"that no longer calls {symbol}"
+                    f"Use a Python version before {version} for this package, or a "
+                    f"release that no longer {verb} {symbol}"
                 ),
                 snippet="",
             )
         )
         return tuple(fixes)
     if finding.rule == "free-threading-limited-api":
-        fixes.append(
-            Fix(
-                tool="any",
-                summary=(
-                    "Use the regular (GIL) build of Python for this package, or "
-                    "Python 3.15t, where the limited API works"
-                ),
-                snippet="",
+        if "tags the built wheel as abi3" in finding.message:
+            summary = (
+                "Use the regular (GIL) build of Python for this package, or a "
+                "release that does not hard-code an abi3 wheel tag on the "
+                "free-threaded build"
             )
-        )
+        else:
+            summary = (
+                "Use the regular (GIL) build of Python for this package, or "
+                "Python 3.15t, where the limited API works"
+            )
+        fixes.append(Fix(tool="any", summary=summary, snippet=""))
         return tuple(fixes)
     if finding.build_constraint is not None:
         fixes.extend(_build_constraint_fixes(finding, finding.build_constraint, tools, lockfile))

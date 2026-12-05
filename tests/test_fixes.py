@@ -208,3 +208,40 @@ def test_upgrade_fix_for_a_declared_pin_does_not_edit_requirements() -> None:
     )
     assert result[0].snippet == ""
     assert all("pandas>=" not in fix.snippet for fix in result)
+
+
+def test_c_api_removed_fix_uses_the_cited_version_and_verb() -> None:
+    removed = finding(
+        rule="c-api-removed",
+        build_constraint=None,
+        message=(
+            "ast27/Include/asdl.h uses PyArena, which Python 3.10 removed from the "
+            "public C API (use a local typedef or the internal C API)"
+        ),
+    )
+
+    result = fixes_for(removed, upgrade_to=None, tools=["pip"])
+
+    assert len(result) == 1
+    assert result[0].summary == (
+        "Use a Python version before 3.10 for this package, or a release "
+        "that no longer uses PyArena"
+    )
+
+
+def test_free_threading_abi3_tag_fix() -> None:
+    limited = finding(
+        rule="free-threading-limited-api",
+        build_constraint=None,
+        message=(
+            "tags the built wheel as abi3 (bdist_wheel.get_tag in setup.py) even "
+            "on the free-threaded build, so the wheel is not installable on "
+            "free-threaded Python 3.13, 3.14, or 3.15 (3.15t needs abi3t)"
+        ),
+    )
+
+    result = fixes_for(limited, upgrade_to=None, tools=["uv"])
+
+    assert len(result) == 1
+    assert "hard-code an abi3 wheel tag" in result[0].summary
+    assert "3.15t, where the limited API works" not in result[0].summary

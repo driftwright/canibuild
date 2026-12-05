@@ -473,12 +473,32 @@ def test_c_api_removed_expects_the_symbol_from_the_message() -> None:
     assert verify_module._expected_texts(finding) == ("PyWeakref_GetObject",)
 
 
+def test_c_api_removed_expects_every_cited_symbol() -> None:
+    finding = make_finding(
+        "c-api-removed",
+        message=(
+            "ast27/Include/asdl.h uses PyArena, which Python 3.10 removed from the "
+            "public C API (use a local typedef or the internal C API); also uses "
+            "PyFutureFeatures, which Python 3.13 removed from the public C API "
+            "(use _PyFutureFeatures); also calls PyImport_ImportModuleNoBlock, "
+            "which Python 3.15 removed (use PyImport_ImportModule)"
+        ),
+    )
+
+    assert verify_module._expected_texts(finding) == (
+        "PyArena",
+        "PyFutureFeatures",
+        "PyImport_ImportModuleNoBlock",
+    )
+
+
 def test_free_threading_limited_api_expects_the_error_text() -> None:
     finding = make_finding("free-threading-limited-api")
 
     assert verify_module._expected_texts(finding) == (
         "limited API is not currently supported",
         "incompatible with `Py_GIL_DISABLED`",
+        "is not compatible with the current Python",
     )
 
 
@@ -905,3 +925,57 @@ def test_zeroconf_cython_error_explains_missing_extensions() -> None:
     assert verification.hint == (
         "the package ignored a Cython compile error and installed without the compiled modules"
     )
+
+
+def test_c_api_removed_is_confirmed_by_a_secondary_cited_type() -> None:
+    finding = make_finding(
+        "c-api-removed",
+        message=(
+            "ast27/Include/compile.h uses PyFutureFeatures, which Python 3.13 removed "
+            "from the public C API (use _PyFutureFeatures); also calls "
+            "PyImport_ImportModuleNoBlock, which Python 3.15 removed "
+            "(use PyImport_ImportModule)"
+        ),
+    )
+    runner = FakeRunner(
+        [
+            RunResult(0, ""),
+            RunResult(
+                1,
+                "ast27/Include/compile.h:12:12: error: unknown type name 'PyFutureFeatures'\n",
+            ),
+        ]
+    )
+
+    result = verify(sample(finding), target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None and verification.status == "confirmed"
+    assert "PyFutureFeatures" in (verification.detail or "")
+
+
+def test_forced_abi3_tag_is_confirmed_by_an_incompatible_wheel() -> None:
+    finding = make_finding(
+        "free-threading-limited-api",
+        message=(
+            "tags the built wheel as abi3 (bdist_wheel.get_tag in setup.py) even "
+            "on the free-threaded build, so the wheel is not installable on "
+            "free-threaded Python 3.13, 3.14, or 3.15 (3.15t needs abi3t)"
+        ),
+    )
+    runner = FakeRunner(
+        [
+            RunResult(0, ""),
+            RunResult(
+                1,
+                "The built wheel `tree_sitter_bash-0.25.0-cp310-abi3-linux_x86_64.whl` "
+                "is not compatible with the current Python 3.14t on Linux x86_64\n",
+            ),
+        ]
+    )
+
+    result = verify(sample(finding), target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None and verification.status == "confirmed"
+    assert "not compatible" in (verification.detail or "")
