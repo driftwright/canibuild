@@ -1352,3 +1352,142 @@ def test_clean_source_build_for_a_declared_pin_is_not_reported(tmp_path: Path) -
     assert report.findings == []
     assert report.builds_from_source == 0
     assert report.checked == 1
+
+
+def poetry_lock(*packages: str) -> str:
+    return "\n".join(packages) + '\n[metadata]\nlock-version = "2.1"\npython-versions = "*"\n'
+
+
+def poetry_package(name: str, version: str, files: list[str]) -> str:
+    entries = ",\n".join(
+        f'    {{file = "{filename}", hash = "sha256:{"a" * 64}"}}' for filename in files
+    )
+    return f'[[package]]\nname = "{name}"\nversion = "{version}"\nfiles = [\n{entries}\n]\n'
+
+
+def test_poetry_sdist_filename_uses_index_url(tmp_path: Path) -> None:
+    """poetry.lock lists hashes, not URLs; the sdist is still fetched from the index."""
+
+    path = write_lock(
+        tmp_path,
+        poetry_lock(poetry_package("flatdict", "4.0.1", ["flatdict-4.0.1.tar.gz"])),
+        name="poetry.lock",
+    )
+    index = index_for(
+        {
+            f"{BASE}/flatdict/json": release_response(
+                {
+                    "4.0.1": [file_record("flatdict-4.0.1.tar.gz", requires_python=">=3.8")],
+                    "4.1.0": [
+                        file_record(
+                            "flatdict-4.1.0-py3-none-any.whl",
+                            packagetype="bdist_wheel",
+                            requires_python=">=3.8",
+                        )
+                    ],
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/flatdict-4.0.1.tar.gz": build_sdist(
+                {
+                    "flatdict-4.0.1/setup.py": (
+                        "import pkg_resources\nfrom setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    finding = by_rule(report, "pkg-resources")[0]
+    assert finding.package == "flatdict"
+    assert finding.version == "4.0.1"
+    assert finding.severity is Severity.ERROR
+    assert any(fix.tool == "poetry" for fix in finding.fixes)
+    assert by_rule(report, "not-checked") == []
+    assert f"{FILES}/flatdict-4.0.1.tar.gz" in index._fetch.calls
+
+
+def test_poetry_sdist_missing_from_index_is_not_checked(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        poetry_lock(poetry_package("flatdict", "4.0.1", ["flatdict-4.0.1.tar.gz"])),
+        name="poetry.lock",
+    )
+    index = index_for(
+        {
+            f"{BASE}/flatdict/json": release_response(
+                {
+                    "4.0.1": [
+                        file_record(
+                            "flatdict-4.0.1-py3-none-any.whl",
+                            packagetype="bdist_wheel",
+                        )
+                    ]
+                }
+            )
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    finding = by_rule(report, "not-checked")[0]
+    assert finding.package == "flatdict"
+    assert finding.message == "flatdict-4.0.1.tar.gz: no download URL"
+
+
+def test_poetry_wheel_metadata_pin_uses_index_url(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        poetry_lock(
+            poetry_package(
+                "parent",
+                "1.0",
+                ["parent-1.0-py3-none-any.whl", "parent-1.0.tar.gz"],
+            )
+        ),
+        name="poetry.lock",
+    )
+    index = index_for(
+        {
+            f"{BASE}/parent/json": release_response(
+                {
+                    "1.0": [
+                        file_record("parent-1.0-py3-none-any.whl", packagetype="bdist_wheel"),
+                        file_record("parent-1.0.tar.gz"),
+                    ]
+                }
+            ),
+            f"{FILES}/parent-1.0-py3-none-any.whl": build_wheel(
+                "parent", "1.0", requires=["child==1.0"]
+            ),
+            f"{FILES}/parent-1.0.tar.gz": build_sdist(
+                {
+                    "parent-1.0/setup.py": (
+                        "from setuptools import setup\nsetup(name='parent', version='1.0')\n"
+                    )
+                }
+            ),
+            f"{BASE}/child/json": release_response({"1.0": [file_record("child-1.0.tar.gz")]}),
+            f"{FILES}/child-1.0.tar.gz": build_sdist(
+                {
+                    "child-1.0/setup.py": (
+                        "from pkg_resources import parse_version\n"
+                        "from setuptools import setup\nsetup()\n"
+                    )
+                }
+            ),
+            f"{BASE}/setuptools/json": setuptools_response(),
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    findings = by_rule(report, "pkg-resources")
+    assert len(findings) == 1
+    assert findings[0].package == "child"
+    assert findings[0].version == "1.0"
+    assert findings[0].via == "parent==1.0"
+    assert f"{FILES}/parent-1.0-py3-none-any.whl" in index._fetch.calls
+    assert f"{FILES}/parent-1.0.tar.gz" not in index._fetch.calls

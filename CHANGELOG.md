@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a lockfile lists an sdist or wheel by filename only, as `poetry.lock` does,
+  the download URL is taken from the index. Packages that needed a source build
+  were previously left as `not-checked` with "no download URL".
+
 ## 0.9.6 (2026-12-05)
 
 - `poetry.lock` is a first-class input, alongside `uv.lock`, `pylock.toml` and

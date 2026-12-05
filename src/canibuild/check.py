@@ -359,9 +359,10 @@ def _check_pin(
             return False
         return not any(finding.severity.rank > Severity.INFO.rank for finding in later)
 
-    if sdist.url is None:
+    sdist_url = _url_for_artifact(sdist, pin, index, release)
+    if sdist_url is None:
         raise SdistError(f"{sdist.filename}: no download URL")
-    info = inspect_sdist(index.download(sdist.url, sdist.filename), sdist.filename)
+    info = inspect_sdist(index.download(sdist_url, sdist.filename), sdist.filename)
     findings = rules.analyze(
         info,
         package=pin.name,
@@ -645,6 +646,31 @@ def _effective_pins(
     return effective, skipped, findings
 
 
+def _url_for_artifact(
+    artifact: Artifact,
+    pin: Pin,
+    index: Index,
+    files: Sequence[FileInfo] | None = None,
+) -> str | None:
+    """Return a download URL for *artifact*, looking up the index when the lock has none.
+
+    poetry.lock and some other formats list filenames and hashes but not URLs.
+    The locked filename is used even if the index marks that file yanked.
+    """
+
+    if artifact.url:
+        return artifact.url
+    if pin.version is None:
+        return None
+    if files is None:
+        files = index.release_files(pin.name, pin.version)
+    key = artifact.filename.lower()
+    for item in files:
+        if item.url and item.filename.lower() == key:
+            return item.url
+    return None
+
+
 def _compatible_wheel(
     pin: Pin,
     index: Index,
@@ -656,8 +682,11 @@ def _compatible_wheel(
     tags = target.tags()
     if pin.wheels is not None:
         for artifact in pin.wheels:
-            if artifact.url and wheel_is_compatible(artifact.filename, tags):
-                return artifact.filename, artifact.url
+            if not wheel_is_compatible(artifact.filename, tags):
+                continue
+            url = _url_for_artifact(artifact, pin, index, files)
+            if url:
+                return artifact.filename, url
         return None
     if pin.version is None:
         return None
@@ -682,8 +711,9 @@ def _sdist_artifact(
     """Return the filename and URL of the release's sdist, if any."""
 
     if pin.sdist is not None:
-        if pin.sdist.url:
-            return pin.sdist.filename, pin.sdist.url
+        url = _url_for_artifact(pin.sdist, pin, index, files)
+        if url:
+            return pin.sdist.filename, url
         return None
     if pin.version is None:
         return None
