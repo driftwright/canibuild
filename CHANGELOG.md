@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-05)
 
 - Free-threaded targets: `--python 3.14t` (or `cp314t`, or the running free-threaded
   interpreter) matches `cp314t` wheels and no longer counts `abi3` wheels, which don't
