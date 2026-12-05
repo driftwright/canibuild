@@ -16,6 +16,7 @@ from packaging.version import Version
 
 from .capi import check_c_api
 from .model import Finding, Severity
+from .reach import dead_statements
 from .sdist import SdistInfo
 
 LEGACY_REQUIRES = ["setuptools>=40.8.0"]
@@ -297,9 +298,11 @@ def _string_sequence_lineno(node: ast.expr, fallback: int) -> int:
 
 
 class _Collector(ast.NodeVisitor):
-    def __init__(self, filename: str, text: str = "") -> None:
+    def __init__(self, filename: str, text: str = "", dead: set[int] | None = None) -> None:
         self.filename = filename
         self.text = text
+        # Statements a normal build never runs, such as `if "bdist_msi" in sys.argv:`.
+        self.dead = dead or set()
         self.guarded = 0
         self.deferred = 0
         self.imports: list[_Import] = []
@@ -319,6 +322,11 @@ class _Collector(ast.NodeVisitor):
                 display=display,
             )
         )
+
+    def visit(self, node: ast.AST) -> None:
+        if id(node) in self.dead:
+            return
+        super().visit(node)
 
     def _visit_deferred(self, node: ast.AST) -> None:
         self.deferred += 1
@@ -490,6 +498,7 @@ def _scan_file(
     imports: list[_Import],
     setup_calls: list[_SetupCall],
     setup_requires: list[_SetupRequires],
+    paths: frozenset[str] | None = None,
 ) -> None:
     try:
         tree = ast.parse(text, filename=filename)
@@ -497,7 +506,7 @@ def _scan_file(
         if filename == "setup.py":
             raise
         return
-    collector = _Collector(filename, text)
+    collector = _Collector(filename, text, dead=dead_statements(tree, paths, files))
     collector.visit(tree)
     imports.extend(collector.imports)
     setup_calls.extend(collector.setup_calls)
@@ -518,6 +527,7 @@ def _scan_file(
             imports,
             setup_calls,
             setup_requires,
+            paths,
         )
 
 
@@ -672,6 +682,7 @@ def analyze(
                 imports,
                 setup_calls,
                 setup_requires,
+                info.paths,
             )
         except SyntaxError as exc:
             if env.runs_setup_py:

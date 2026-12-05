@@ -555,3 +555,23 @@ def test_c_api_removed_is_reported_for_315(build_sdist: Builder) -> None:
     assert len(matches) == 1
     assert matches[0].severity is Severity.ERROR
     assert matches[0].evidence[0].startswith("src/ext.c:1:")
+
+
+def test_command_only_imports_in_pygame_setup_py_are_not_reported(build_sdist: Builder) -> None:
+    from test_reach import PYGAME
+
+    generated = {"src_c/_sdl2/audio.c": "/* generated */\n", "src_c/pypm.c": "/* generated */\n"}
+
+    assert not by_rule(findings(build_sdist, PYGAME, extra=generated), "missing-build-requires")
+
+    missing_c = by_rule(
+        findings(build_sdist, PYGAME, extra={"src_c/pypm.c": "/* generated */\n"}),
+        "missing-build-requires",
+    )
+    assert [item.message.split(",")[0] for item in missing_c] == ["setup.py imports Cython"]
+
+
+def test_pkg_resources_in_a_command_only_branch_is_not_reported(build_sdist: Builder) -> None:
+    setup_py = 'import sys\nif "upload_docs" in sys.argv:\n    import pkg_resources\n'
+
+    assert not by_rule(findings(build_sdist, setup_py), "pkg-resources")

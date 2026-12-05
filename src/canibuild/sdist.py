@@ -54,6 +54,8 @@ class SdistInfo:
     has_native_sources: bool
     commit: str | None = None
     c_sources: dict[str, str] = field(default_factory=dict)
+    # Every file path in the sdist, or None when the listing was cut short.
+    paths: frozenset[str] | None = None
 
     @property
     def setup_py(self) -> str | None:
@@ -145,6 +147,7 @@ def _build_info(
     subdirectory: str | None = None,
     *,
     strip_root: bool = True,
+    complete: bool = True,
 ) -> SdistInfo:
     root = _project_root([path for path, _ in entries]) if strip_root else ""
     contents: dict[str, bytes | None] = {}
@@ -215,6 +218,7 @@ def _build_info(
         files=files,
         has_native_sources=has_native_sources,
         c_sources=c_sources,
+        paths=frozenset(contents) if complete else None,
     )
 
 
@@ -284,4 +288,11 @@ def inspect_tree(root: Path) -> SdistInfo:
                 continue
         if len(entries) >= MAX_TREE_ENTRIES:
             break
-    return _build_info(entries, root.name, strip_root=False)
+    return _build_info(
+        entries,
+        root.name,
+        strip_root=False,
+        # Directories the walk skips (build/, .git/ ...) are missing from the listing,
+        # but a checkout lacks them anyway; only a truncated walk is incomplete.
+        complete=len(entries) < MAX_TREE_ENTRIES,
+    )
