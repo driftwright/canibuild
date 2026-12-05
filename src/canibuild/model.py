@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 class Severity(str, enum.Enum):
@@ -32,6 +33,43 @@ class Artifact:
 
 
 @dataclass(frozen=True)
+class DirectSource:
+    """A git, path or URL dependency that installers fetch directly."""
+
+    kind: str  # "git", "path" or "url"
+    location: str  # git URL without "git+" / rev / fragment; path as written; URL
+    revision: str | None = None  # commit (preferred) or the requested ref, for git
+    subdirectory: str | None = None
+
+    def requirement(self, name: str, base: Path | None = None) -> str:
+        """Return the PEP 508 direct reference an installer needs."""
+
+        if self.kind == "git":
+            url = f"git+{self.location}"
+            if self.revision:
+                url += f"@{self.revision}"
+            if self.subdirectory:
+                url += f"#subdirectory={self.subdirectory}"
+            return f"{name} @ {url}"
+        if self.kind == "path":
+            path = Path(self.location)
+            if not path.is_absolute() and base is not None:
+                path = base / path
+            return f"{name} @ {path.resolve().as_uri()}"
+        suffix = f"#subdirectory={self.subdirectory}" if self.subdirectory else ""
+        return f"{name} @ {self.location}{suffix}"
+
+    def describe(self) -> str:
+        """Return a short human-readable description."""
+
+        if self.kind == "git":
+            if self.revision:
+                return f"git {self.location} at {self.revision[:12]}"
+            return f"git {self.location}"
+        return f"{self.kind} {self.location}"
+
+
+@dataclass(frozen=True)
 class Pin:
     """One pinned dependency read from a lockfile.
 
@@ -39,7 +77,8 @@ class Pin:
     (requirements.txt); the checker then asks the index. An empty tuple means the
     lockfile lists artifacts and there are no wheels.
     ``source`` is ``"registry"`` for index packages; anything else (``"git"``,
-    ``"path"``, ``"url"``, ``"editable"``, ``"virtual"``) is reported but not checked.
+    ``"path"``, ``"url"``, ``"editable"``, ``"virtual"``) is reported but not checked
+    unless ``direct`` describes how to fetch it.
     """
 
     name: str
@@ -51,6 +90,7 @@ class Pin:
     marker: str | None = None
     lockfile: str = ""
     line: int | None = None
+    direct: DirectSource | None = None
 
     @property
     def key(self) -> str:
@@ -98,6 +138,7 @@ class Finding:
     build_constraint: str | None = None  # e.g. "setuptools<82": pinning this in the build fixes it
     missing_requirement: str | None = None  # e.g. "numpy": adding this to the build fixes it
     verification: Verification | None = None
+    source: str | None = None  # installer requirement for a direct source
 
 
 @dataclass

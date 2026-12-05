@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from canibuild.lockfiles import LockfileError, detect_format, load
-from canibuild.model import Artifact
+from canibuild.model import Artifact, DirectSource
 from canibuild.target import Target
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -253,3 +253,107 @@ def test_requirements_bad_line_raises(tmp_path: Path) -> None:
 
     with pytest.raises(LockfileError):
         load(requirements)
+
+
+def test_uv_reads_direct_git_url_and_path_sources() -> None:
+    pins = _by_name(load(FIXTURES / "uv-direct-sources.uv.lock"))
+
+    flatdict = pins["flatdict"].direct
+    assert flatdict == DirectSource(
+        "git",
+        "https://github.com/gmr/flatdict",
+        "f86186671944e39ae194b49c5f444d69ffa37424",
+    )
+    assert pins["jproperties"].direct == DirectSource(
+        "url",
+        "https://files.pythonhosted.org/packages/source/j/jproperties/jproperties-2.1.1.tar.gz",
+    )
+    assert pins["localpkg"].direct == DirectSource("path", "libs/localpkg")
+    assert pins["demo"].direct is None
+
+
+def test_uv_git_subdirectory_comes_from_the_query(tmp_path: Path) -> None:
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        'version = 1\n[[package]]\nname = "one"\nversion = "1.0"\n'
+        'source = { git = "https://example.test/repo?rev=v1&subdirectory=pkg#abc123" }\n'
+    )
+
+    assert load(lock)[0].direct == DirectSource("git", "https://example.test/repo", "abc123", "pkg")
+
+
+def test_pylock_reads_vcs_directory_and_archive_sources(tmp_path: Path) -> None:
+    lock = tmp_path / "pylock.toml"
+    lock.write_text(
+        'lock-version = "1.0"\n'
+        "[[packages]]\n"
+        'name = "gitpkg"\n'
+        'vcs = { type = "git", url = "https://example.test/repo.git", '
+        'requested-revision = "v1", commit-id = "abc123", subdirectory = "pkg" }\n'
+        "[[packages]]\n"
+        'name = "hgpkg"\n'
+        'vcs = { type = "hg", url = "https://example.test/repo" }\n'
+        "[[packages]]\n"
+        'name = "localpkg"\n'
+        'directory = { path = "vendor/localpkg", editable = true, subdirectory = "src" }\n'
+        "[[packages]]\n"
+        'name = "archivepkg"\n'
+        'archive = { url = "https://example.test/archive.tar.gz", subdirectory = "pkg" }\n'
+        "[[packages]]\n"
+        'name = "archivepath"\n'
+        'archive = { path = "dist/archive.zip" }\n'
+    )
+
+    by_name = _by_name(load(lock))
+
+    assert by_name["gitpkg"].direct == DirectSource(
+        "git", "https://example.test/repo.git", "abc123", "pkg"
+    )
+    assert by_name["hgpkg"].direct is None
+    assert by_name["localpkg"].direct == DirectSource("path", "vendor/localpkg", subdirectory="src")
+    assert by_name["archivepkg"].direct == DirectSource(
+        "url", "https://example.test/archive.tar.gz", subdirectory="pkg"
+    )
+    assert by_name["archivepath"].direct == DirectSource("path", "dist/archive.zip")
+
+
+def test_uv_direct_git_prefers_the_commit_fragment() -> None:
+    pins = _by_name(load(FIXTURES / "uv-direct-sources.uv.lock"))
+
+    assert pins["flatdict"].direct is not None
+    assert pins["flatdict"].direct.revision == ("f86186671944e39ae194b49c5f444d69ffa37424")
+
+
+def test_requirements_reads_direct_sources(tmp_path: Path) -> None:
+    archive = tmp_path / "local.tar.gz"
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(
+        "git+ssh://git@github.com/o/r.git@v1#egg=r\n"
+        "-e ./pkg\n"
+        "-e git+https://example.test/editable.git@v2#egg=editable\n"
+        f"pkg2 @ {archive.as_uri()}\n"
+        "name @ https://files.example/name-1.0-py3-none-any.whl\n"
+        "https://files.example/bare-1.0.tar.gz\n"
+        "sub @ git+https://example.test/repo.git@rev#subdirectory=packages/one\n"
+    )
+
+    by_name = _by_name(load(requirements))
+
+    assert by_name["r"].source == "git"
+    assert by_name["r"].direct == DirectSource("git", "ssh://git@github.com/o/r.git", "v1")
+    assert by_name["pkg"].source == "editable"
+    assert by_name["pkg"].direct == DirectSource("path", "./pkg")
+    assert by_name["editable"].direct == DirectSource(
+        "git", "https://example.test/editable.git", "v2"
+    )
+    assert by_name["pkg2"].source == "path"
+    assert by_name["pkg2"].direct == DirectSource("path", str(archive))
+    assert by_name["name"].direct == DirectSource(
+        "url", "https://files.example/name-1.0-py3-none-any.whl"
+    )
+    assert by_name["bare-1.0.tar.gz"].direct == DirectSource(
+        "url", "https://files.example/bare-1.0.tar.gz"
+    )
+    assert by_name["sub"].direct == DirectSource(
+        "git", "https://example.test/repo.git", "rev", "packages/one"
+    )

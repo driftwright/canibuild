@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
-from .model import Artifact, Pin
+from .model import Artifact, DirectSource, Pin
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -58,7 +59,7 @@ _OPTION_NAMES = {
 def detect_format(path: Path) -> str:
     """Return the lockfile format indicated by a path's name."""
     name = path.name.lower()
-    if name == "uv.lock":
+    if name == "uv.lock" or name.endswith(".uv.lock"):
         return "uv.lock"
     if name == "pylock.toml" or (name.startswith("pylock.") and name.endswith(".toml")):
         return "pylock"
@@ -106,6 +107,81 @@ def _strip_extras(name: str) -> str:
     return name.split("[", 1)[0]
 
 
+def _file_url_to_path(value: str) -> str:
+    split = urlsplit(value)
+    path = unquote(split.path)
+    if split.netloc and split.netloc not in {"", "localhost"}:
+        path = f"//{split.netloc}{path}"
+    if os.name == "nt" and re.match(r"^/[A-Za-z]:", path):
+        path = path[1:]
+    return path
+
+
+def _parse_git(value: str) -> tuple[str, str | None, str | None]:
+    """Split a git reference into location, revision and subdirectory."""
+
+    text = value[4:] if value.lower().startswith("git+") else value
+    base, _, fragment = text.partition("#")
+    split = urlsplit(base)
+    query = parse_qs(split.query)
+    subdirectory = query.get("subdirectory", [None])[0]
+    slash = split.path.rfind("/")
+    at = split.path.rfind("@")
+    revision: str | None = None
+    if at > slash:
+        revision = split.path[at + 1 :] or None
+        path = split.path[:at]
+    else:
+        path = split.path
+    location = urlunsplit((split.scheme, split.netloc, path, "", ""))
+    if subdirectory is None and fragment:
+        fragment_query = parse_qs(fragment)
+        subdirectory = fragment_query.get("subdirectory", [None])[0]
+    if fragment and "=" not in fragment:
+        revision = fragment
+    if revision is None:
+        revision = query.get("rev", [None])[0]
+    return location, revision, subdirectory
+
+
+def _parse_url_reference(value: str) -> tuple[str, str | None]:
+    """Split an archive URL into a location without subdirectory and that subdirectory."""
+
+    base, _, fragment = value.partition("#")
+    split = urlsplit(base)
+    subdirectory = None
+    kept: list[tuple[str, str]] = []
+    for key, item in parse_qsl(split.query, keep_blank_values=True):
+        if key == "subdirectory":
+            subdirectory = item
+        else:
+            kept.append((key, item))
+    if subdirectory is None and fragment:
+        for key, item in parse_qsl(fragment, keep_blank_values=True):
+            if key == "subdirectory":
+                subdirectory = item
+    location = urlunsplit((split.scheme, split.netloc, split.path, urlencode(kept, doseq=True), ""))
+    return location, subdirectory
+
+
+def _direct_from_reference(value: str) -> DirectSource | None:
+    text = value.strip()
+    lowered = text.lower()
+    if lowered.startswith(("git+", "hg+", "svn+", "bzr+")):
+        if not lowered.startswith("git+"):
+            return None
+        location, revision, subdirectory = _parse_git(text)
+        return DirectSource("git", location, revision, subdirectory)
+    if lowered.startswith("file:"):
+        return DirectSource("path", _file_url_to_path(text))
+    if lowered.startswith(("http://", "https://", "ftp://")):
+        location, subdirectory = _parse_url_reference(text)
+        return DirectSource("url", location, subdirectory=subdirectory)
+    if _looks_like_local_path(text):
+        return DirectSource("path", text)
+    return None
+
+
 def _egg_name(reference: str) -> str | None:
     if "#" not in reference:
         return None
@@ -120,6 +196,8 @@ def _reference_name(reference: str) -> str:
     if egg:
         return egg
     raw = reference.split("#", 1)[0]
+    if raw.lower().startswith("git+"):
+        raw = _parse_git(raw)[0]
     if "://" in raw or raw.startswith("file:"):
         path = unquote(urlsplit(raw).path)
     else:
@@ -185,6 +263,27 @@ def _uv_source(package: dict[str, object]) -> str:
     return "registry"
 
 
+def _uv_direct(package: dict[str, object]) -> DirectSource | None:
+    source = package.get("source")
+    if not isinstance(source, dict):
+        return None
+    git = source.get("git")
+    if isinstance(git, str):
+        location, revision, subdirectory = _parse_git(git)
+        return DirectSource("git", location, revision, subdirectory)
+    for key in ("path", "directory", "editable"):
+        value = source.get(key)
+        if isinstance(value, str):
+            if value.replace("\\", "/").rstrip("/") == ".":
+                return None
+            return DirectSource("path", value)
+    url = source.get("url")
+    if isinstance(url, str):
+        location, subdirectory = _parse_url_reference(url)
+        return DirectSource("url", location, subdirectory=subdirectory)
+    return None
+
+
 def _uv_is_root(package: dict[str, object]) -> bool:
     source = package.get("source")
     if not isinstance(source, dict):
@@ -238,6 +337,7 @@ def _uv_pin(package: dict[str, object], path: Path) -> Pin:
         sdist=sdist,
         marker=str(marker) if marker is not None else None,
         lockfile=str(path),
+        direct=_uv_direct(package),
     )
 
 
@@ -341,6 +441,53 @@ def _pylock_source(package: dict[str, object]) -> str:
     return "registry"
 
 
+def _optional_text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _pylock_direct(package: dict[str, object]) -> DirectSource | None:
+    vcs = package.get("vcs")
+    if isinstance(vcs, dict):
+        if str(vcs.get("type", "")).lower() != "git":
+            return None
+        url = vcs.get("url")
+        if not isinstance(url, str):
+            return None
+        location = url[4:] if url.lower().startswith("git+") else url
+        revision = _optional_text(vcs.get("commit-id")) or _optional_text(
+            vcs.get("requested-revision")
+        )
+        return DirectSource(
+            "git",
+            location,
+            revision,
+            _optional_text(vcs.get("subdirectory")),
+        )
+    directory = package.get("directory")
+    if isinstance(directory, dict):
+        path = directory.get("path")
+        if not isinstance(path, str):
+            return None
+        if directory.get("editable") and path.replace("\\", "/").rstrip("/") == ".":
+            return None
+        return DirectSource(
+            "path",
+            path,
+            subdirectory=_optional_text(directory.get("subdirectory")),
+        )
+    archive = package.get("archive")
+    if isinstance(archive, dict):
+        subdirectory = _optional_text(archive.get("subdirectory"))
+        url = archive.get("url")
+        if isinstance(url, str):
+            location, embedded = _parse_url_reference(url)
+            return DirectSource("url", location, subdirectory=subdirectory or embedded)
+        path = archive.get("path")
+        if isinstance(path, str):
+            return DirectSource("path", path, subdirectory=subdirectory)
+    return None
+
+
 def _pylock_artifact(entry: dict[str, object]) -> Artifact | None:
     url = entry.get("url")
     path = entry.get("path")
@@ -398,6 +545,7 @@ def _load_pylock(path: Path, env: dict[str, str] | None) -> list[Pin]:
                 sdist=sdist,
                 marker=marker_text,
                 lockfile=str(path),
+                direct=_pylock_direct(raw_package),
             )
         )
     return pins
@@ -505,19 +653,22 @@ def _parse_requirement_line(
             source="editable",
             lockfile=str(path),
             line=line,
+            direct=_direct_from_reference(editable),
         )
 
     handled, name, reference, marker = _try_reference(text)
     if handled:
         if not _keep_marker(marker, env):
             return None
+        value = reference or text
         return Pin(
-            name=name or _reference_name(reference or text),
+            name=name or _reference_name(value),
             version=None,
-            source=_classify_reference(reference or text),
+            source=_classify_reference(value),
             marker=marker,
             lockfile=str(path),
             line=line,
+            direct=_direct_from_reference(value),
         )
 
     try:
