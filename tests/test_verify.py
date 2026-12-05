@@ -725,3 +725,31 @@ def test_fails_detail_takes_an_exception_message_from_the_next_line() -> None:
     assert verification.detail == (
         "RequiredDependencyException: The headers or library files could not be found for zlib,"
     )
+
+
+def test_cargo_build_script_failure_includes_its_own_error() -> None:
+    log = (
+        "DEBUG error: failed to run custom build command for `pyo3-ffi v0.27.1`\n"
+        "DEBUG Caused by:\n"
+        "DEBUG   process didn't exit successfully: `build-script-build` (exit status: 1)\n"
+        "DEBUG   --- stderr\n"
+        "DEBUG   error: the configured Python version (3.15) is newer than PyO3's maximum "
+        "supported version (3.14)\n"
+        "error: Failed to build `rpds-py==0.28.0`\n"
+    )
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, log)])
+    report = sample(
+        make_finding("no-wheel-for-python", package="rpds-py", severity=Severity.WARNING)
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert (
+        verification.detail
+        == (
+            "error: failed to run custom build command for `pyo3-ffi v0.27.1`: the configured "
+            "Python version (3.15) is newer than PyO3's maximum supported version (3.14)"
+        )[:200]
+    )

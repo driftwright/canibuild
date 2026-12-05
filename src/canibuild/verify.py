@@ -139,7 +139,17 @@ def _first_error_line(output: str) -> str:
             continue
         if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*[\w.]*(?:Error|Exception)\b", line):
             text = line.strip()
-            if text.endswith(":"):
+            if "failed to run custom build command for" in text:
+                # Cargo prints the build script's own error further down, under
+                # "--- stderr", e.g. PyO3 rejecting a Python newer than it supports.
+                for rest in lines[index + 1 : index + 60]:
+                    if _UV_WRAPPER.match(rest) or "failed to run custom build command" in rest:
+                        continue
+                    found = re.match(r"\s*error: (.+)", rest)
+                    if found:
+                        text = f"{text}: {found.group(1).strip()}"
+                        break
+            elif text.endswith(":"):
                 # "RequiredDependencyException:" with the message on the next lines.
                 following = [rest.strip() for rest in lines[index + 1 : index + 6] if rest.strip()]
                 if following:
