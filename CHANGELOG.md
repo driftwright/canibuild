@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2026-12-05)
+
+- `--verify` builds each flagged sdist in a throwaway uv environment and reports, per
+  finding, whether the failure is confirmed, fails differently, is refuted, or timed out,
+  and whether the suggested build constraint makes it build. Refuted findings no longer
+  fail the run. `--verify-timeout` limits each build (default 900 seconds).
+- Several lockfiles can be checked in one run; the run fails if any of them does.
+- `--json-report PATH` writes the JSON report while printing text.
+- A composite GitHub Action (`uses: driftwright/canibuild@v0.2.0`) that writes the report
+  to the job summary, and a pre-commit hook (`id: canibuild`).
+- Example lockfiles in `examples/`, used by the integration tests.
+- The summary line uses the singular for counts of one.
+
 ## 0.1.0 (2026-12-05)
 
 First release.

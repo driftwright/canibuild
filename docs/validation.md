@@ -76,3 +76,21 @@ reports `build-tool-needs-pkg-resources`, and the same constraint fixes the buil
 The upgrade suggestions were checked too: `uv lock --upgrade-package 'flatdict>=4.1.0'`
 on mcp-bible moves flatdict to 4.1.0, which has a wheel, and openai-whisper 20250625
 (suggested for 20231117) builds.
+
+## With `--verify`
+
+Run on 2026-12-05 with canibuild 0.2.0 and uv 0.13.10, same lockfiles and targets.
+`--verify` built every package with an error or warning and confirmed each prediction:
+
+| Lockfile | Package | `--verify` result | Build with `setuptools<82` |
+| --- | --- | --- | --- |
+| mcp-bible | flatdict 4.0.1 | confirmed: `No module named 'pkg_resources'` | builds |
+| local-talking-llm | openai-whisper 20240930 | confirmed: `No module named 'pkg_resources'` | builds |
+| moshi-finetune | openai-whisper 20240930 | confirmed: `No module named 'pkg_resources'` | builds |
+| nvidia-chain-server | flatdict 4.0.1 | confirmed: `No module named 'pkg_resources'` | builds |
+| nvidia-chain-server | faiss-cpu 1.7.4 | not built (no file to install) | |
+| omninwm | flash_attn 2.8.3.post2 | confirmed: `No module named 'torch'` | |
+| omninwm | mmcv 2.2.0 | confirmed: `No module named 'pkg_resources'` | builds |
+| pcse-notebooks | salib 1.3.12 | confirmed: `No module named 'pkg_resources'` | builds |
+| wenet | openai-whisper 20231117 | confirmed: `No module named 'pkg_resources'` | builds |
+| whisper-s2t | openai-whisper 20231117 | confirmed: `No module named 'pkg_resources'` | builds |

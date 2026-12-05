@@ -116,6 +116,49 @@ suggests upgrading to the oldest such release first.
 Note that uv's own hint for this error suggests adding `pkg_resources` to
 `extra-build-dependencies`. That can't work: `pkg_resources` isn't a package on PyPI.
 
+## Confirming a prediction with a real build
+
+The checks above are static. `--verify` goes one step further: for every package with an
+error or warning, it builds that sdist in a throwaway environment with uv
+(`uv pip install --no-deps --no-binary PKG`, from PyPI only, isolated from your uv config),
+and records whether the build really fails the way canibuild said. When the finding has a
+build constraint such as `setuptools<82`, it builds once more with that constraint to show
+whether the fix works.
+
+```console
+$ canibuild examples/broken/requirements.txt --python 3.12 --verify --tool uv-pip
+canibuild: building flatdict 4.0.1 to verify...
+canibuild: examples/broken/requirements.txt for CPython 3.12 on linux-x86_64
+2 packages checked, 1 builds from source, 1 will fail, 0 may fail, 1 confirmed by a real build
+
+SEVERITY  PACKAGE   VERSION  RULE           PROBLEM
+ERROR     flatdict  4.0.1    pkg-resources  setup.py imports pkg_resources, which setuptools 82 removed; a fresh build gets setuptools 84.2.1
+
+flatdict 4.0.1: setup.py imports pkg_resources, which setuptools 82 removed; a fresh build gets setuptools 84.2.1
+  at setup.py:1: import pkg_resources
+  verified: confirmed (ModuleNotFoundError: No module named 'pkg_resources')
+  with setuptools<82 in the build: builds
+  fix (any): Upgrade flatdict to 4.1.0, the first newer release with a wheel for this target
+      flatdict>=4.1.0  # in requirements
+  fix (uv pip): Pass a build constraints file
+      echo 'setuptools<82' > build-constraints.txt
+      uv pip install -b build-constraints.txt -r requirements.txt
+```
+
+Each finding gets one of these results:
+
+| Result | Meaning |
+| --- | --- |
+| `confirmed` | The build failed with the error the finding predicts. |
+| `fails-differently` | The build failed, but not with that error. The last error line is shown. |
+| `refuted` | The build succeeded. The finding no longer counts toward `--fail-on`. |
+| `timeout` | No result within `--verify-timeout` seconds (default 900). |
+| `skipped` | uv isn't installed, the target platform isn't this machine, or uv couldn't create an environment for the target Python. |
+
+Builds run one at a time, so `--verify` takes as long as the flagged builds do; large
+native packages can take minutes. uv may download the target Python if it isn't installed.
+Missing-file and not-checked findings are not built.
+
 ## Tested on real lockfiles
 
 canibuild was run on 13 lockfiles from public repositories (5 `uv.lock`, 8 requirements
@@ -133,18 +176,23 @@ environment with `uv pip install --no-deps`, to see which builds really fail.
   setuptools-scm 3.x) is caught by `build-tool-needs-pkg-resources`, fails for real, and
   builds with the same constraint.
 
+Running the same lockfiles with `--verify` confirmed all 9 build failures it could build
+(`faiss-cpu` has nothing to build), and the `setuptools<82` constraint made all 8
+`pkg_resources` cases build.
+
 The lockfiles, their commits and the per-package results are in
 [`docs/validation.md`](docs/validation.md).
 
 ## Usage
 
 ```
-canibuild [check] LOCKFILE [--python X.Y] [--platform P] [--format text|json]
-                           [--fail-on error|warning|never] [--tool TOOL] [--jobs N]
-                           [--cache-dir DIR] [--no-cache] [-v]
+canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
+                              [--fail-on error|warning|never] [--tool TOOL] [--jobs N]
+                              [--verify] [--verify-timeout SECONDS] [--json-report PATH]
+                              [--cache-dir DIR] [--no-cache] [-v]
 ```
 
-- `LOCKFILE`: `uv.lock`, `pylock.toml` (or `pylock.NAME.toml`), or a requirements file.
+- `LOCKFILE`: one or more of `uv.lock`, `pylock.toml` (or `pylock.NAME.toml`), or a requirements file.
   Requirements files may include other files with `-r`. Unpinned requirements are checked
   at the newest release that matches and supports the target Python.
 - `--python`: the target Python, such as `3.12`. Defaults to the running interpreter, or
@@ -153,12 +201,50 @@ canibuild [check] LOCKFILE [--python X.Y] [--platform P] [--format text|json]
 - `--platform`: `linux-x86_64`, `linux-aarch64`, `musllinux-x86_64`, `musllinux-aarch64`,
   `macos-arm64`, `macos-x86_64`, `windows-amd64`, `windows-arm64`, `windows-x86`, or a raw
   platform tag such as `manylinux_2_28_x86_64`. Defaults to the current machine.
-- `--format json`: machine-readable output with every finding and fix.
+- `--format json`: machine-readable output with every finding and fix (a list when you
+  pass several lockfiles).
+- `--json-report PATH`: also write the JSON report, always as a list, while printing text.
+- `--verify`, `--verify-timeout`: build flagged sdists to confirm the findings (see above).
 - `--fail-on`: exit with 1 on errors (the default), on warnings too, or never.
-  Usage errors and unreadable lockfiles exit with 2.
+  With several lockfiles, the run fails if any of them does. Usage errors and unreadable
+  lockfiles exit with 2.
 
 Downloaded sdists are cached in the user cache directory (`~/.cache/canibuild` on Linux,
 or `$CANIBUILD_CACHE_DIR`).
+
+## GitHub Action
+
+```yaml
+- uses: actions/checkout@v4
+- uses: driftwright/canibuild@v0.2.0
+  with:
+    lockfiles: uv.lock          # default: every uv.lock, pylock*.toml, requirements*.txt
+    python: "3.12"              # default: as for --python below
+    # platform: linux-x86_64    # default: the runner
+    # fail-on: error            # error, warning or never
+    # tool: uv                  # tools to show fixes for
+    # verify: "true"            # build flagged sdists to confirm the findings
+```
+
+The action installs uv, runs canibuild with the code of the tag you pinned (or the PyPI
+release given in `version`), prints the report, adds it to the job summary, and fails the
+step when something will fail to build. The JSON report's path is in the `report` output.
+Check several targets with a matrix over `python` and `platform`; `verify` only builds
+when `platform` is the runner's own.
+
+## pre-commit
+
+```yaml
+repos:
+  - repo: https://github.com/driftwright/canibuild
+    rev: v0.2.0
+    hooks:
+      - id: canibuild
+        # args: [--python, "3.12"]
+```
+
+The hook runs when `uv.lock`, a `pylock*.toml` or a `requirements*.txt` changes, and needs
+network access to PyPI.
 
 ## Limits
 
