@@ -571,10 +571,11 @@ class _Reach:
                 and isinstance(node.targets[0], ast.Tuple)
             ):
                 elts = node.targets[0].elts
-                if len(elts) == len(parts) and all(isinstance(elt, ast.Name) for elt in elts):
-                    for elt, part in zip(elts, parts, strict=True):
-                        env[elt.id] = _Dir(part)
-                        self.argv_checks.pop(elt.id, None)
+                unpacked = [elt.id for elt in elts if isinstance(elt, ast.Name)]
+                if len(unpacked) == len(parts) == len(elts):
+                    for name, part in zip(unpacked, parts, strict=True):
+                        env[name] = _Dir(part)
+                        self.argv_checks.pop(name, None)
                     return env
             value: Binding = self.value(node.value, env)
             if not isinstance(node.value, ast.Constant):
