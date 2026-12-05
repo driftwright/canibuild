@@ -49,6 +49,11 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--verify-timeout", type=float, default=900.0, metavar="SECONDS")
+    parser.add_argument(
+        "--json-report",
+        metavar="PATH",
+        help="also write the JSON report (a list with one entry per lockfile) to PATH",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--version", action="version", version=f"canibuild {__version__}")
     return parser
@@ -112,6 +117,10 @@ def _within_requires_python(path: Path, target: Target, *, explicit: bool) -> Ta
     return target
 
 
+def _json_list(reports: list[Report]) -> str:
+    return "[\n" + ",\n".join(render_json(r) for r in reports) + "\n]"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command-line interface and return an exit code."""
 
@@ -172,11 +181,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         reports.append(report)
 
+    if args.json_report:
+        Path(args.json_report).write_text(_json_list(reports) + "\n", encoding="utf-8")
     if args.format == "json":
-        if len(reports) == 1:
-            print(render_json(reports[0]))
-        else:
-            print("[\n" + ",\n".join(render_json(r) for r in reports) + "\n]")
+        print(render_json(reports[0]) if len(reports) == 1 else _json_list(reports))
     else:
         print("\n\n".join(render_text(r, verbose=args.verbose) for r in reports))
     return 1 if any(_failed(r, args.fail_on) for r in reports) else 0

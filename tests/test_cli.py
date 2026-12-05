@@ -309,3 +309,21 @@ def test_verify_timeout_must_be_positive(
 
     assert cli.main(["--verify", "--verify-timeout", "0", str(lockfile)]) == 2
     assert "--verify-timeout must be greater than 0" in capsys.readouterr().err
+
+
+def test_json_report_is_written_next_to_text_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lockfile = tmp_path / "requirements.txt"
+    lockfile.write_text("")
+    out = tmp_path / "report.json"
+
+    def fake_check(path: Path, target: Target, index: object, **kwargs: object) -> Report:
+        return Report(lockfile=str(path), target="t", findings=[finding(Severity.ERROR)])
+
+    monkeypatch.setattr(cli, "check", fake_check)
+
+    assert cli.main([str(lockfile), "--json-report", str(out)]) == 1
+    assert "SEVERITY" in capsys.readouterr().out
+    payload = json.loads(out.read_text())
+    assert [item["lockfile"] for item in payload] == [str(lockfile)]
