@@ -83,6 +83,22 @@ def test_text_says_when_the_fix_still_fails() -> None:
     assert "  with setuptools<82 in the build: still fails" in render_text(report)
 
 
+def test_json_has_the_direct_source() -> None:
+    finding = Finding(
+        package="demo",
+        version="1.0",
+        severity=Severity.ERROR,
+        rule="pkg-resources",
+        message="m",
+        source="demo @ git+https://example.test/repo.git@abc123",
+    )
+    report = Report(lockfile="uv.lock", target="t", findings=[finding])
+
+    payload = json.loads(render_json(report))
+
+    assert payload["findings"][0]["source"] == ("demo @ git+https://example.test/repo.git@abc123")
+
+
 def test_json_has_verification() -> None:
     verified = Finding(
         package="bad",

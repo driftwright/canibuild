@@ -147,6 +147,7 @@ def render_json(report: Report) -> str:
                 "evidence": list(finding.evidence),
                 "build_constraint": finding.build_constraint,
                 "missing_requirement": finding.missing_requirement,
+                "source": finding.source,
                 "verification": (
                     {
                         "status": finding.verification.status,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from .fixes import fixes_for
 from .model import Artifact, Finding, Pin, Report, Severity
 from .pypi import FetchError, FileInfo, Index
 from .sdist import SdistError, inspect_sdist
+from .sources import SourceError, Sources
 from .target import Target, wheel_is_compatible
 
 DEFAULT_TOOLS: dict[str, tuple[str, ...]] = {
@@ -137,6 +139,7 @@ def _with_fixes(
     tools: Sequence[str],
     note: str | None,
     lockfile: str = "requirements.txt",
+    source: str | None = None,
 ) -> list[Finding]:
     result: list[Finding] = []
     for finding in findings:
@@ -151,9 +154,22 @@ def _with_fixes(
                 tools=tools,
                 lockfile=lockfile,
             )
-            result.append(replace(finding, evidence=evidence, fixes=fixes))
+            result.append(
+                replace(
+                    finding,
+                    evidence=evidence,
+                    fixes=fixes,
+                    source=source if source is not None else finding.source,
+                )
+            )
         else:
-            result.append(replace(finding, evidence=evidence))
+            result.append(
+                replace(
+                    finding,
+                    evidence=evidence,
+                    source=source if source is not None else finding.source,
+                )
+            )
     return result
 
 
@@ -274,18 +290,110 @@ def _check_pin(
     )
 
 
+def _check_direct(
+    pin: Pin,
+    *,
+    target: Target,
+    sources: Sources,
+    tools: Sequence[str],
+    shared: _SharedVersions,
+    lockfile: str,
+) -> _PinResult:
+    direct = pin.direct
+    assert direct is not None
+    info, wheel = sources.info(pin)
+    base = Path(pin.lockfile).parent if pin.lockfile else None
+    source = direct.requirement(pin.name, base)
+
+    if wheel is not None:
+        if wheel_is_compatible(wheel, target.tags()):
+            return _PinResult(checked=1)
+        finding = Finding(
+            package=pin.name,
+            version=pin.version,
+            severity=Severity.ERROR,
+            rule="no-installable-file",
+            message=f"{wheel} does not match {target.describe()}",
+        )
+        return _PinResult(
+            findings=tuple(
+                _with_fixes(
+                    [finding],
+                    pin,
+                    upgrade_to=None,
+                    tools=tools,
+                    note=None,
+                    lockfile=lockfile,
+                    source=source,
+                )
+            )
+        )
+
+    assert info is not None
+    version = pin.version or (info.commit[:12] if info.commit else None)
+    findings = rules.analyze(
+        info,
+        package=pin.name,
+        version=version,
+        python=target.python,
+        setuptools_versions=shared.get("setuptools"),
+        numpy_versions=shared.get("numpy"),
+        tool_versions={tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES},
+    )
+    if not any(finding.severity.rank > Severity.INFO.rank for finding in findings):
+        findings.append(
+            Finding(
+                package=pin.name,
+                version=version,
+                severity=Severity.INFO,
+                rule="builds-from-source",
+                message=f"pip/uv will build it from {direct.describe()}",
+            )
+        )
+
+    notes = [f"from {direct.describe()}"]
+    if (
+        direct.kind == "git"
+        and direct.revision
+        and not re.fullmatch(r"[0-9a-fA-F]{40}", direct.revision)
+        and info.commit
+    ):
+        notes.append(
+            f"{direct.revision} is a branch or tag, not a commit; checked {info.commit[:12]}"
+        )
+    findings = [replace(finding, evidence=finding.evidence + tuple(notes)) for finding in findings]
+
+    return _PinResult(
+        builds=1,
+        findings=tuple(
+            _with_fixes(
+                findings,
+                pin,
+                upgrade_to=None,
+                tools=tools,
+                note=None,
+                lockfile=lockfile,
+                source=source,
+            )
+        ),
+    )
+
+
 def _effective_pins(
     pins: Sequence[Pin], index: Index, target: Target
 ) -> tuple[list[tuple[Pin, str | None]], list[str], list[Finding]]:
     effective: list[tuple[Pin, str | None]] = []
     skipped: list[str] = []
     findings: list[Finding] = []
-    seen: set[tuple[str, str | None]] = set()
+    seen: set[tuple[str, str | None, object]] = set()
     for pin in pins:
-        key = (pin.key, pin.version)
+        key = (pin.key, pin.version, pin.direct)
         if key in seen:
             continue
         seen.add(key)
+        if pin.direct is not None:
+            effective.append((pin, None))
+            continue
         if pin.source in {"editable", "virtual"}:
             continue  # the project itself
         if pin.source != "registry":
@@ -337,6 +445,7 @@ def check(
     *,
     tools: Sequence[str] | None = None,
     jobs: int = 8,
+    sources: Sources | None = None,
 ) -> Report:
     """Check every registry pin in a lockfile for the given target."""
 
@@ -345,10 +454,22 @@ def check(
         tools = DEFAULT_TOOLS.get(lockfiles.detect_format(path), ("pip", "uv pip"))
     shared = _SharedVersions(index, target)
     effective, skipped, findings = _effective_pins(pins, index, target)
+    source_reader = sources
+    if source_reader is None:
+        source_reader = Sources(index, index.cache_dir, base=Path(path).resolve().parent)
 
     def run(item: tuple[Pin, str | None]) -> _PinResult:
         pin, note = item
         try:
+            if pin.direct is not None:
+                return _check_direct(
+                    pin,
+                    target=target,
+                    sources=source_reader,
+                    tools=tools,
+                    shared=shared,
+                    lockfile=Path(path).name,
+                )
             return _check_pin(
                 pin,
                 target=target,
@@ -358,7 +479,7 @@ def check(
                 note=note,
                 lockfile=Path(path).name,
             )
-        except (FetchError, OSError, SdistError, ValueError) as exc:
+        except (FetchError, OSError, SdistError, SourceError, ValueError) as exc:
             return _PinResult(
                 findings=(
                     Finding(

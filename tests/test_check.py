@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
+from canibuild import sources as sources_module
 from canibuild.check import check
 from canibuild.model import Severity
 from canibuild.pypi import FetchError, Index
@@ -294,20 +299,15 @@ def test_fetch_failure_becomes_a_not_checked_warning(tmp_path: Path) -> None:
     assert "connection reset" in finding.message
 
 
-def test_non_registry_pins_are_skipped(tmp_path: Path) -> None:
+def test_non_registry_pins_without_a_direct_source_are_skipped(tmp_path: Path) -> None:
     path = write_lock(
         tmp_path,
-        lock_text(
-            "[[package]]\n"
-            'name = "gitpkg"\n'
-            'version = "1.0.0"\n'
-            'source = { git = "https://example.test/gitpkg.git" }\n'
-        ),
+        lock_text('[[package]]\nname = "gitpkg"\nversion = "1.0.0"\nsource = { path = "." }\n'),
     )
 
     report = check(path, TARGET, index_for({}))
 
-    assert report.skipped == ["gitpkg: git source, not checked"]
+    assert report.skipped == ["gitpkg: path source, not checked"]
 
 
 def test_short_version_matches_the_release_pypi_lists(tmp_path: Path) -> None:
@@ -410,3 +410,160 @@ def test_upgrade_falls_back_to_a_newer_sdist_without_the_problem(tmp_path: Path)
     assert upgrade.summary == (
         "Upgrade w to 2.0, the first newer release whose sdist has none of these problems"
     )
+
+
+GIT = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+def make_git_repo(tmp_path: Path, setup_py: str) -> tuple[Path, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "setup.py").write_text(setup_py)
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.email=test@example.test", "-c", "user.name=test", "commit", "-qm", "init")
+    git("tag", "v1")
+    return repo, git("rev-parse", "HEAD").stdout.strip()
+
+
+def direct_package(name: str, version: str, source: str) -> str:
+    return f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = {{ {source} }}\n'
+
+
+@GIT
+def test_direct_git_source_is_checked(tmp_path: Path) -> None:
+    repo, commit = make_git_repo(
+        tmp_path, "import pkg_resources\nfrom setuptools import setup\nsetup()\n"
+    )
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("gitdep", "0.1.0", f'git = "{repo.as_uri()}#{commit}"')),
+    )
+    index = index_for({f"{BASE}/setuptools/json": setuptools_response()})
+
+    report = check(path, TARGET, index)
+
+    assert report.builds_from_source == 1
+    assert report.checked == 0
+    assert report.skipped == []
+    finding = by_rule(report, "pkg-resources")[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.source == f"gitdep @ git+{repo.as_uri()}@{commit}"
+    assert f"from git {repo.as_uri()} at {commit[:12]}" in finding.evidence
+
+
+@GIT
+def test_direct_git_tag_notes_the_checked_commit(tmp_path: Path) -> None:
+    repo, commit = make_git_repo(tmp_path, "from setuptools import setup\nsetup()\n")
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("tagdep", "0.1.0", f'git = "{repo.as_uri()}#v1"')),
+    )
+    index = index_for({f"{BASE}/setuptools/json": setuptools_response()})
+
+    report = check(path, TARGET, index)
+
+    finding = by_rule(report, "builds-from-source")[0]
+    assert f"v1 is a branch or tag, not a commit; checked {commit[:12]}" in finding.evidence
+
+
+def test_direct_path_source_is_checked(tmp_path: Path) -> None:
+    package_dir = tmp_path / "libs" / "clean"
+    package_dir.mkdir(parents=True)
+    (package_dir / "setup.py").write_text("from setuptools import setup\nsetup()\n")
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("clean", "0.1", 'directory = "libs/clean"')),
+    )
+    index = index_for({f"{BASE}/setuptools/json": setuptools_response()})
+
+    report = check(path, TARGET, index)
+
+    assert report.builds_from_source == 1
+    assert report.skipped == []
+    finding = by_rule(report, "builds-from-source")[0]
+    assert finding.message == "pip/uv will build it from path libs/clean"
+    assert finding.source == f"clean @ {package_dir.resolve().as_uri()}"
+    assert "from path libs/clean" in finding.evidence
+
+
+def test_direct_url_wheel_needs_no_build(tmp_path: Path) -> None:
+    url = f"{FILES}/direct-1.0-py3-none-any.whl"
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("direct", "1.0", f'url = "{url}"')),
+    )
+
+    report = check(path, TARGET, index_for({}))
+
+    assert report.checked == 1
+    assert report.builds_from_source == 0
+    assert report.findings == []
+
+
+def test_direct_url_wheel_for_another_target_is_an_error(tmp_path: Path) -> None:
+    url = f"{FILES}/direct-1.0-cp312-cp312-win_amd64.whl"
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("direct", "1.0", f'url = "{url}"')),
+    )
+
+    report = check(path, TARGET, index_for({}))
+
+    finding = by_rule(report, "no-installable-file")[0]
+    assert finding.severity is Severity.ERROR
+    assert (
+        finding.message
+        == f"direct-1.0-cp312-cp312-win_amd64.whl does not match {TARGET.describe()}"
+    )
+
+
+def test_direct_url_sdist_is_downloaded_and_analyzed(tmp_path: Path) -> None:
+    url = f"{FILES}/direct-1.0.tar.gz"
+    sdist = build_sdist(
+        {"direct-1.0/setup.py": "import pkg_resources\nfrom setuptools import setup\nsetup()\n"}
+    )
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("direct", "1.0", f'url = "{url}"')),
+    )
+    index = index_for({url: sdist, f"{BASE}/setuptools/json": setuptools_response()})
+
+    report = check(path, TARGET, index)
+
+    assert report.builds_from_source == 1
+    finding = by_rule(report, "pkg-resources")[0]
+    assert finding.source == f"direct @ {url}"
+    assert "from url " + url in finding.evidence
+
+
+def test_missing_direct_path_is_not_checked(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("gone", "1.0", 'directory = "missing"')),
+    )
+
+    report = check(path, TARGET, index_for({}))
+
+    finding = by_rule(report, "not-checked")[0]
+    assert finding.severity is Severity.WARNING
+    assert "path not found:" in finding.message
+    assert report.skipped == []
+
+
+def test_missing_git_is_not_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sources_module.shutil, "which", lambda name: None)
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("gitdep", "1.0", 'git = "https://example.test/repo.git"')),
+    )
+
+    report = check(path, TARGET, index_for({}))
+
+    finding = by_rule(report, "not-checked")[0]
+    assert finding.severity is Severity.WARNING
+    assert finding.message == "git is not installed"
