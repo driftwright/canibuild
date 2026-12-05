@@ -231,3 +231,29 @@ def test_limited_api_define_behind_cython_switch_is_not_flagged(build_sdist: Bui
     info = make_info(build_sdist, {"src/mod.c": source})
 
     assert limited(info, python=(3, 14)) == []
+
+
+def test_header_that_no_source_includes_is_not_flagged(build_sdist: Builder) -> None:
+    # cffi ships _cffi_include.h for the modules it generates; cffi itself doesn't use it.
+    header = "#ifndef Py_DEBUG\n#define Py_LIMITED_API\n#endif\nPyWeakref_GetObject(ref);\n"
+    info = make_info(
+        build_sdist,
+        {"src/backend.c": '#include "Python.h"\nint x;\n', "src/pkg/_include.h": header},
+    )
+
+    assert limited(info, python=(3, 14)) == []
+    assert removed(info) == []
+
+
+def test_header_included_by_a_source_is_checked(build_sdist: Builder) -> None:
+    info = make_info(
+        build_sdist,
+        {
+            "src/ext.c": "#include <wrap.h>\n",
+            "include/wrap.h": '#include "inner.h"\n',
+            "include/inner.h": "PyWeakref_GetObject(ref);\n",
+        },
+    )
+
+    [hit] = removed(info)
+    assert hit.evidence == ("include/inner.h:1: PyWeakref_GetObject(ref);",)

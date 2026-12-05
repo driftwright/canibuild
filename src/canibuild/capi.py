@@ -45,10 +45,14 @@ UNBUILT_DIRECTORIES = {
     "testing",
     "doc",
     "docs",
+    "demo",
+    "demos",
     "example",
     "examples",
     "benchmarks",
 }
+HEADER_SUFFIXES = (".h", ".hpp")
+_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
 _DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:[^\n]*\\\n)*[^\n]*)", re.M)
 
 # CPython 3.13 and 3.14 Include/Python.h has:
@@ -165,15 +169,35 @@ def _source_line(text: str, lineno: int) -> str:
 
 
 def _built_sources(info: SdistInfo) -> list[tuple[str, str, str]]:
-    """Return (path, text, stripped text) for sources that are likely compiled."""
-    sources = []
+    """Return (path, text, stripped text) for sources that are likely compiled.
+
+    A header counts only when a compiled source includes it, directly or through
+    other headers; cffi, for example, ships a header for the modules it generates.
+    """
+    candidates: dict[str, tuple[str, str]] = {}
     for path in sorted(info.c_sources):
         parts = path.lower().split("/")[:-1]
         if any(part in UNBUILT_DIRECTORIES for part in parts):
             continue
         text = info.c_sources[path]
-        sources.append((path, text, _strip_comments_and_strings(text)))
-    return sources
+        candidates[path] = (text, _strip_comments_and_strings(text))
+    included: set[str] = set()
+    pending = [path for path in candidates if not path.lower().endswith(HEADER_SUFFIXES)]
+    seen = set(pending)
+    while pending:
+        text = candidates[pending.pop()][0]
+        for name in _INCLUDE.findall(text):
+            base = name.rsplit("/", 1)[-1]
+            included.add(base)
+            for path in candidates:
+                if path not in seen and path.rsplit("/", 1)[-1] == base:
+                    seen.add(path)
+                    pending.append(path)
+    return [
+        (path, text, stripped)
+        for path, (text, stripped) in candidates.items()
+        if not path.lower().endswith(HEADER_SUFFIXES) or path.rsplit("/", 1)[-1] in included
+    ]
 
 
 def _removed_api_hits(info: SdistInfo) -> list[CHit]:
@@ -183,8 +207,9 @@ def _removed_api_hits(info: SdistInfo) -> list[CHit]:
     # version check, such as #define MY_PY_AT_LEAST(x, y) (PY_VERSION_HEX >= ...).
     provided: set[str] = set()
     guard_names = list(REMOVED_GUARDS)
-    for _, _, stripped in sources:
-        for match in _DEFINE.finditer(stripped):
+    # Look at every source here, built or not: a missed shim would be a false alarm.
+    for text in info.c_sources.values():
+        for match in _DEFINE.finditer(_strip_comments_and_strings(text)):
             name, body = match.group(1), match.group(2)
             if name in REMOVED_APIS:
                 provided.add(name)
