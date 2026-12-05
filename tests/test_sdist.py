@@ -113,7 +113,7 @@ def test_inspect_tree_reads_metadata_and_skips_junk(tmp_path: Path) -> None:
     root = tmp_path / "tree"
     (root / "pkg").mkdir(parents=True)
     (root / "pkg" / "__init__.py").write_text("")
-    (root / "setup.py").write_text("from setuptools import setup\n")
+    (root / "setup.py").write_bytes(b"from setuptools import setup\n")
     (root / "pyproject.toml").write_text(
         '[build-system]\nrequires = ["setuptools>=61"]\nbuild-backend = "setuptools.build_meta"\n'
     )

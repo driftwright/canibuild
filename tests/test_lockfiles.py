@@ -347,7 +347,9 @@ def test_requirements_reads_direct_sources(tmp_path: Path) -> None:
         "git", "https://example.test/editable.git", "v2"
     )
     assert by_name["pkg2"].source == "path"
-    assert by_name["pkg2"].direct == DirectSource("path", str(archive))
+    pkg2 = by_name["pkg2"].direct
+    assert pkg2 is not None and pkg2.kind == "path"
+    assert Path(pkg2.location) == archive
     assert by_name["name"].direct == DirectSource(
         "url", "https://files.example/name-1.0-py3-none-any.whl"
     )
