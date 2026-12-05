@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -143,6 +144,55 @@ def _install_argv(
     return argv
 
 
+def _try_fix(
+    finding: Finding,
+    verification: Verification,
+    *,
+    package: str,
+    argv: list[str],
+    workdir: Path,
+    runner: Runner,
+    timeout: float,
+    env: dict[str, str],
+    fix_cache: dict[tuple[str, str, str], tuple[bool, str]],
+) -> Verification:
+    """Build once more with the finding's fix applied, and record whether it builds."""
+
+    if finding.build_constraint is not None:
+        description = f"{finding.build_constraint} in the build"
+        name = "build-constraints.txt"
+        content = finding.build_constraint + "\n"
+        extra = ["-b"]
+    elif finding.missing_requirement is not None:
+        description = f"{finding.missing_requirement} added to {package}'s build"
+        name = "uv.toml"
+        content = (
+            "[extra-build-dependencies]\n"
+            f"{json.dumps(package)} = [{json.dumps(finding.missing_requirement)}]\n"
+        )
+        extra = ["--config-file"]
+    else:
+        return verification
+
+    key = (package, finding.version or "", description)
+    if key not in fix_cache:
+        path = workdir / name
+        try:
+            path.write_text(content, encoding="utf-8")
+            fixed = runner(argv + ["--reinstall", *extra, str(path)], timeout, env)
+        except OSError as exc:
+            fix_cache[key] = (False, str(exc))
+        else:
+            if fixed.returncode == 0:
+                fix_cache[key] = (True, "")
+            elif fixed.returncode is None:
+                fix_cache[key] = (False, f"no result after {int(timeout)}s")
+            else:
+                fix_cache[key] = (False, _error_line(fixed.output))
+    builds, detail = fix_cache[key]
+    return replace(verification, fix_builds=builds, fix=description, fix_detail=detail)
+
+
 def _verify_group(
     findings: list[Finding],
     *,
@@ -155,7 +205,7 @@ def _verify_group(
     timeout: float,
     index_url: str,
     progress: Callable[[str], None] | None,
-    fix_cache: dict[tuple[str, str, str], bool],
+    fix_cache: dict[tuple[str, str, str], tuple[bool, str]],
 ) -> list[Verification]:
     if progress is not None:
         progress(f"building {package} {version} to verify...")
@@ -198,22 +248,18 @@ def _verify_group(
         verifications: list[Verification] = []
         for finding in findings:
             verification = _classify(finding, result, timeout)
-            constraint = finding.build_constraint
-            if verification.status == "confirmed" and constraint is not None:
-                key = (package, version, constraint)
-                if key not in fix_cache:
-                    constraints = Path(temporary) / "build-constraints.txt"
-                    try:
-                        constraints.write_text(constraint + "\n", encoding="utf-8")
-                        fixed = runner(
-                            argv + ["--reinstall", "-b", str(constraints)],
-                            timeout,
-                            env,
-                        )
-                        fix_cache[key] = fixed.returncode == 0
-                    except OSError:
-                        fix_cache[key] = False
-                verification = replace(verification, fix_builds=fix_cache[key])
+            if verification.status == "confirmed":
+                verification = _try_fix(
+                    finding,
+                    verification,
+                    package=package,
+                    argv=argv,
+                    workdir=Path(temporary),
+                    runner=runner,
+                    timeout=timeout,
+                    env=env,
+                    fix_cache=fix_cache,
+                )
             verifications.append(verification)
         return verifications
     finally:
@@ -248,7 +294,10 @@ def verify(
 
     current = _current_platform()
     if target.platform != "current" and target.platform != current:
-        detail = f"target platform {target.platform} is not this machine"
+        detail = (
+            f"not built: --verify builds on this machine ({current}), "
+            f"but the target platform is {target.platform}"
+        )
         skipped = Verification("skipped", detail)
         for index in candidates:
             findings[index] = replace(findings[index], verification=skipped)
@@ -257,16 +306,16 @@ def verify(
     groups: dict[tuple[str, str, str | None], list[int]] = {}
     for index in candidates:
         finding = findings[index]
-        if finding.version is None:
+        if finding.version is None and finding.source is None:
             findings[index] = replace(
                 finding,
                 verification=Verification("skipped", "package is not pinned to a version"),
             )
             continue
-        key = (finding.package, finding.version, finding.source)
+        key = (finding.package, finding.version or "", finding.source)
         groups.setdefault(key, []).append(index)
 
-    fix_cache: dict[tuple[str, str, str], bool] = {}
+    fix_cache: dict[tuple[str, str, str], tuple[bool, str]] = {}
     for (package, version, source), indexes in groups.items():
         verifications = _verify_group(
             [findings[index] for index in indexes],

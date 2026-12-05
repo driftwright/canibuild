@@ -57,7 +57,12 @@ def test_verification_and_fix_result_are_shown() -> None:
         message=finding.message,
         evidence=finding.evidence,
         build_constraint="setuptools<82",
-        verification=Verification("confirmed", "No module named 'pkg_resources'", True),
+        verification=Verification(
+            "confirmed",
+            "No module named 'pkg_resources'",
+            True,
+            fix="setuptools<82 in the build",
+        ),
     )
     report = Report(lockfile="uv.lock", target="t", findings=[finding])
 
@@ -76,11 +81,20 @@ def test_text_says_when_the_fix_still_fails() -> None:
         rule="pkg-resources",
         message="m",
         build_constraint="setuptools<82",
-        verification=Verification("confirmed", "boom", False),
+        verification=Verification(
+            "confirmed",
+            "boom",
+            False,
+            fix="setuptools<82 in the build",
+            fix_detail="OSError: CUDA_HOME is not set",
+        ),
     )
     report = Report(lockfile="uv.lock", target="t", findings=[finding])
 
-    assert "  with setuptools<82 in the build: still fails" in render_text(report)
+    assert (
+        "  with setuptools<82 in the build: still fails (OSError: CUDA_HOME is not set)"
+        in render_text(report)
+    )
 
 
 def test_json_has_the_direct_source() -> None:
@@ -106,7 +120,7 @@ def test_json_has_verification() -> None:
         severity=Severity.ERROR,
         rule="pkg-resources",
         message="m",
-        verification=Verification("confirmed", "boom", True),
+        verification=Verification("confirmed", "boom", True, fix="setuptools<82 in the build"),
     )
     plain = make("other", Severity.ERROR, "pkg-resources")
     report = Report(lockfile="uv.lock", target="t", findings=[verified, plain])
@@ -117,5 +131,7 @@ def test_json_has_verification() -> None:
         "status": "confirmed",
         "detail": "boom",
         "fix_builds": True,
+        "fix": "setuptools<82 in the build",
+        "fix_detail": "",
     }
     assert payload["findings"][1]["verification"] is None

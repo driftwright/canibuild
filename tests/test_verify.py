@@ -203,7 +203,8 @@ def test_foreign_platform_is_skipped_without_running(
     verification = result.findings[0].verification
     assert verification is not None
     assert verification.status == "skipped"
-    assert verification.detail == "target platform windows-amd64 is not this machine"
+    assert verification.detail.startswith("not built: --verify builds on this machine (")
+    assert verification.detail.endswith("but the target platform is windows-amd64")
     assert runner.calls == []
 
 
@@ -272,3 +273,52 @@ def test_runner_oserror_is_skipped() -> None:
     assert verification is not None
     assert verification.status == "skipped"
     assert verification.detail == "no uv"
+
+
+def test_missing_build_requirement_is_retried_with_it_added(tmp_path: Path) -> None:
+    configs: list[str] = []
+
+    class Recording(FakeRunner):
+        def __call__(self, argv: list[str], timeout: float, env: dict[str, str]) -> RunResult:
+            if "--config-file" in argv:
+                configs.append(Path(argv[argv.index("--config-file") + 1]).read_text())
+            return super().__call__(argv, timeout, env)
+
+    runner = Recording(
+        [
+            RunResult(0, ""),
+            RunResult(1, "ModuleNotFoundError: No module named 'torch'"),
+            RunResult(1, "OSError: CUDA_HOME environment variable is not set."),
+        ]
+    )
+    finding = Finding(
+        package="flash-attn",
+        version="2.8.3",
+        severity=Severity.ERROR,
+        rule="missing-build-requires",
+        message="setup.py imports torch, which the build does not install",
+        missing_requirement="torch",
+    )
+
+    result = verify(sample(finding), target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "confirmed"
+    assert verification.fix == "torch added to flash-attn's build"
+    assert verification.fix_builds is False
+    assert verification.fix_detail == "OSError: CUDA_HOME environment variable is not set."
+    assert configs == ['[extra-build-dependencies]\n"flash-attn" = ["torch"]\n']
+
+
+def test_direct_source_without_version_is_still_built() -> None:
+    source = "demo @ git+https://example.test/repo.git"
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, "")])
+    finding = make_finding("pkg-resources", source=source)
+    finding = Finding(**{**finding.__dict__, "version": None})
+
+    result = verify(sample(finding), target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None and verification.status == "refuted"
+    assert install_calls(runner)[0][-1] == source

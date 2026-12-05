@@ -83,9 +83,11 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
         if finding.verification is not None:
             verification = finding.verification
             lines.append(f"  verified: {verification.status} ({verification.detail})")
-            if verification.fix_builds is not None and finding.build_constraint:
+            if verification.fix_builds is not None and verification.fix:
                 outcome = "builds" if verification.fix_builds else "still fails"
-                lines.append(f"  with {finding.build_constraint} in the build: {outcome}")
+                if not verification.fix_builds and verification.fix_detail:
+                    outcome += f" ({verification.fix_detail})"
+                lines.append(f"  with {verification.fix}: {outcome}")
         for fix in finding.fixes:
             lines.append(f"  fix ({fix.tool}): {fix.summary}")
             for snippet_line in fix.snippet.splitlines():
@@ -153,6 +155,8 @@ def render_json(report: Report) -> str:
                         "status": finding.verification.status,
                         "detail": finding.verification.detail,
                         "fix_builds": finding.verification.fix_builds,
+                        "fix": finding.verification.fix,
+                        "fix_detail": finding.verification.fix_detail,
                     }
                     if finding.verification is not None
                     else None
