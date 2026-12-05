@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.1 (2026-12-05)
+
 - `--verify` reports the backend's own error instead of uv's "Failed to build" or
   "Failed to download and build" summary: a TOML parse error (tokenizers 0.15.2 and
   0.20.3), a pkg-config line (av 13.1.0, which also gets a hint for `libavformat-dev`),
