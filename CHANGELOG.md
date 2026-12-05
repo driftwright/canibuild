@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+- `--verify` compares a successful source build with the release's closest compiled
+  wheel for this machine (read with HTTP range requests, so only its file list is
+  downloaded) and reports `builds-without-extension` when extension modules are missing,
+  not only when all of them are. Pillow 11.0.0 on 3.15 without lcms2 now shows
+  `PIL._imagingcms` missing instead of `builds`.
+- A verified build that fails or drops an extension because a well-known header is
+  missing (`yaml.h`, `ffi.h`, `zlib.h`, `libpq-fe.h`, `jpeglib.h`, `ft2build.h`,
+  `openssl/`, `libxml/`, `libxslt/`) gets a `hint` naming the system package for apt,
+  dnf and apk, or Homebrew on macOS. JSON reports have a `hint` field.
+- With several lockfiles, `--verify` uses one build pool and builds a package once when
+  more than one lockfile pins it at the same version or source for the same target.
+
 ## 0.6.0 (2026-12-05)
 
 - `--verify` reports `builds-without-extension` when a `no-wheel-for-python` package

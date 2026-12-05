@@ -175,3 +175,4 @@ bitarray` for `test`) and pymssql had imports in those branches.
 | msgpack 1.1.0 | builds | fails: `unknown type name '__pyx_vectorcallfunc'` |
 | numpy 1.26.4 | builds | fails: `'PyObject' has no member named 'ob_refcnt'` |
 | PyYAML 6.0.1 | builds-without-extension: `fatal error: yaml.h: No such file or directory` (no libyaml headers on the machine) | builds-without-extension (same) |
+| Pillow 11.0.0 | builds-without-extension: `PIL._imagingcms` missing against the cp313 wheel (no lcms2 headers) | not tried |

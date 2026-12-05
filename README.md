@@ -238,23 +238,47 @@ Each finding gets one of these results:
 | `timeout` | No result within `--verify-timeout` seconds (default 900). |
 | `skipped` | uv isn't installed, the target platform isn't this machine (the detail names both), or uv couldn't create an environment for the target Python. |
 | `builds` | For `no-wheel-for-python`: the sdist built on the target Python. It stays a warning, since the install still needs a compiler. |
-| `builds-without-extension` | For `no-wheel-for-python`: the build finished, but the installed package has no compiled modules although its wheels for other Pythons do. The build's reason is shown when it printed one, such as a missing header followed by "falling back to pure Python". |
+| `builds-without-extension` | For `no-wheel-for-python`: the build finished, but compiled modules are missing. canibuild compares the installed files with the release's closest wheel for this machine (same platform, newest CPython) and lists the extension modules the build left out; with no such wheel, it reports a build that installed no compiled modules at all. The build's reason is shown when it printed one, such as a missing header followed by "falling back to pure Python". |
 | `fails` | For `no-wheel-for-python`: the source build failed; the first error it printed is shown, and the finding becomes an error. |
 
 For example, msgpack 1.1.0 and numpy 1.26.4 build from source on 3.15 but fail on
 free-threaded 3.14t (`unknown type name '__pyx_vectorcallfunc'` and `'PyObject' has no
-member named 'ob_refcnt'`). PyYAML 6.0.1 on 3.15 without the libyaml headers installs,
-but as pure Python:
+member named 'ob_refcnt'`). Without the libyaml and lcms2 headers on the machine,
+PyYAML 6.0.1 installs as pure Python on 3.15 and Pillow 11.0.0 installs without one of
+its seven extensions:
 
 ```
+pillow 11.0.0: has compiled wheels for cp39, cp310, cp311, cp312, cp313, cp313t, pypy39_pp73, pypy310_pp73 but none for CPython 3.15 on linux-x86_64; pip/uv will build it from the sdist
+  verified: builds-without-extension (missing 1 of the 7 compiled modules in pillow-11.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl: PIL._imagingcms)
+
 pyyaml 6.0.1: has compiled wheels for cp36m, cp37m, cp38, cp39, cp310, cp311, cp312 but none for CPython 3.15 on linux-x86_64; pip/uv will build it from the sdist
-  verified: builds-without-extension (yaml/_yaml.h:2:10: fatal error: yaml.h: No such file or directory; Error compiling module, falling back to pure Python (installed with no compiled modules, though its wheels for other Pythons have them))
+  verified: builds-without-extension (yaml/_yaml.h:2:10: fatal error: yaml.h: No such file or directory; Error compiling module, falling back to pure Python (installed without yaml._yaml, which PyYAML-6.0.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl has))
+  hint: yaml.h is missing: install libyaml-dev (apt), libyaml-devel (dnf) or yaml-dev (apk)
 ```
 
-A package that builds some of its extensions and skips others still shows as `builds`.
+When the compiler reports a missing header that one well-known library provides, the
+result gets a `hint` with the package to install: the apt, dnf and apk names on Linux,
+the Homebrew formula on macOS. The table is deliberately small:
+
+| Header | apt | dnf | apk | Homebrew |
+| --- | --- | --- | --- | --- |
+| `yaml.h` | libyaml-dev | libyaml-devel | yaml-dev | libyaml |
+| `ffi.h` | libffi-dev | libffi-devel | libffi-dev | libffi |
+| `zlib.h` | zlib1g-dev | zlib-devel | zlib-dev | zlib |
+| `libpq-fe.h` | libpq-dev | libpq-devel | libpq-dev | libpq |
+| `jpeglib.h` | libjpeg-dev | libjpeg-turbo-devel | libjpeg-turbo-dev | jpeg-turbo |
+| `ft2build.h` | libfreetype-dev | freetype-devel | freetype-dev | freetype |
+| `openssl/*.h` | libssl-dev | openssl-devel | openssl-dev | openssl |
+| `libxml/*.h` | libxml2-dev | libxml2-devel | libxml2-dev | libxml2 |
+| `libxslt/*.h`, `libexslt/*.h` | libxslt1-dev | libxslt-devel | libxslt-dev | libxslt |
+
+Builds that check for a library before compiling, as Pillow does for lcms2, print no
+compiler error, so they get no hint.
 
 Builds run in parallel, `--verify-jobs` at a time (default: half the CPUs, at most 4);
-output keeps the report's order whichever build finishes first. Large native packages
+output keeps the report's order whichever build finishes first. With several lockfiles,
+all their builds share that pool, and a package pinned at the same version (or source)
+for the same target in more than one lockfile is built once. Large native packages
 can take minutes. uv may download the target Python if it isn't installed.
 Missing-file and not-checked findings are not built.
 
