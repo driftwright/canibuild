@@ -102,6 +102,73 @@ jobs:
         with:
           working-directory: examples/clean
 
+  new-python:
+    # uv downloads the 3.14t and 3.15 interpreters (about 30 MB each) when --verify
+    # creates its environments, so no special runner image is needed.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free-threaded 3.14t
+        id: ft
+        continue-on-error: true
+        uses: ./
+        with:
+          lockfiles: examples/new-python/requirements.txt
+          python: "3.14t"
+          verify: "true"
+
+      - name: Check the limited-API build was confirmed and msgpack's build failed
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.ft.outcome }}
+          REPORT: ${{ steps.ft.outputs.report }}
+        run: |
+          test "$OUTCOME" = failure
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          found = {
+              f["package"]: f
+              for r in json.load(open(sys.argv[1]))
+              for f in r["findings"]
+              if f["severity"] != "info"
+          }
+          crypto, msgpack = found["pycryptodome"], found["msgpack"]
+          assert crypto["rule"] == "free-threading-limited-api", crypto
+          assert crypto["verification"]["status"] == "confirmed", crypto
+          assert msgpack["rule"] == "no-wheel-for-python", msgpack
+          # Its Cython 3.0 C code doesn't compile on free-threaded 3.14.
+          assert msgpack["verification"]["status"] == "fails", msgpack
+          assert msgpack["severity"] == "error", msgpack
+          PY
+
+      - name: Python 3.15
+        id: py315
+        uses: ./
+        with:
+          lockfiles: examples/new-python/requirements.txt
+          python: "3.15"
+          verify: "true"
+          fail-on: never
+
+      - name: Check msgpack 1.1.0 builds on 3.15 without a wheel
+        shell: bash
+        env:
+          REPORT: ${{ steps.py315.outputs.report }}
+        run: |
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          found = {
+              f["package"]: f
+              for r in json.load(open(sys.argv[1]))
+              for f in r["findings"]
+              if f["severity"] != "info"
+          }
+          msgpack = found["msgpack"]
+          assert msgpack["rule"] == "no-wheel-for-python", msgpack
+          assert msgpack["verification"]["status"] == "builds", msgpack
+          PY
+
   pre-commit:
     runs-on: ubuntu-latest
     steps:

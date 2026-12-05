@@ -1,0 +1,5 @@
+# Used by the new-python job in .github/workflows/integrations.yml.
+# Builds with the limited API, which free-threaded 3.13 and 3.14 reject.
+pycryptodome==3.19.0
+# Wheels up to cp313 only: its sdist builds on 3.15, but not on free-threaded 3.14t.
+msgpack==1.1.0
