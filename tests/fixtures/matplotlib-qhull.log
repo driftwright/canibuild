@@ -1,0 +1,10 @@
+error: Failed to build `matplotlib==3.8.1`
+  cause: The build backend returned an error
+  cause: Call to `setuptools.build_meta:__legacy__.build_wheel` failed (exit status: 1)
+
+         [stdout]
+         Edit mplsetup.cfg to change the build options; suppress output with --quiet.
+
+         [stderr]
+         error: Failed to download any of the following: ['http://www.qhull.org/download/qhull-2020-src-8.0.2.tgz'].  Please download one of these urls and extract it into 'build/' at the top-level of the source tree.
+hint: Build failures usually indicate a problem with the package or the build environment

@@ -36,7 +36,11 @@ _FALLBACK_MARKERS = re.compile(
 # Results whose build log may name a missing system header worth a hint.
 _UNSUCCESSFUL = {"confirmed", "fails-differently", "fails", "builds-without-extension"}
 # uv's own summary lines, which come before the backend's output.
-_UV_WRAPPER = re.compile(r"^\s*(?:error: Failed to (?:build|download)|cause:|hint:|help:|×|╰─▶)")
+# "Failed to download and build" is uv; "Failed to download any of the
+# following" is a backend error (matplotlib's missing qhull tarball).
+_UV_WRAPPER = re.compile(
+    r"^\s*(?:error: Failed to (?:download and )?build\b|cause:|hint:|help:|×|╰─▶)"
+)
 _SETUPTOOLS_COMMAND_ERROR = re.compile(r"^\s*error: [Cc]ommand\b")
 # The command line that ran, not the reason it failed (maturin, setuptools, cc).
 _COMMAND_EXIT = re.compile(
@@ -234,14 +238,27 @@ def _uv_failure_detail(lines: list[str], start: int) -> str | None:
         if section is not None:
             stdio.append(stripped)
         index += 1
+    first: str | None = None
+    first_error: str | None = None
     for line in stdio:
         if _is_wrapper(line) or "maturin failed" in line:
             continue
         caused = _CAUSED_BY.match(line)
         if caused:
             return _clip(caused.group(1))
-        if line:
-            return _clip(line)
+        if not line:
+            continue
+        if first is None:
+            first = line
+        # Prefer a later "error:" line over a leading help footer such as
+        # matplotlib's "Edit mplsetup.cfg to change the build options".
+        if first_error is None and re.search(
+            r"\b(?:error|Error|ERROR)\b:|^\s*[\w.]*(?:Error|Exception)\b", line
+        ):
+            first_error = line
+    chosen = first_error or first
+    if chosen:
+        return _clip(chosen)
     for reason in reversed(causes):
         head = reason.split(":", 1)[0]
         if not _GENERIC_CAUSE.match(reason) and not _GENERIC_CAUSE.match(head):

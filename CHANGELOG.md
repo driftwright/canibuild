@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--verify` prefers a later `error:` line in the backend output over a
+  leading help line, so matplotlib 3.8.1 reports the failed qhull download
+  instead of "Edit mplsetup.cfg to change the build options".
 - `c-api-removed` now evaluates a simple `#elif` / `#else` chain of
   `PY_VERSION_HEX` comparisons, and simple `PY_MAJOR_VERSION` /
   `PY_MINOR_VERSION` comparisons, with the same whole-target-minor rule as

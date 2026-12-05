@@ -830,6 +830,24 @@ def test_av_pkgconfig_error_is_the_detail_not_failed_to_build() -> None:
     assert verification.hint == header_hint(_fixture("av-pkgconfig.log"))
 
 
+def test_matplotlib_qhull_error_is_the_detail_not_the_setup_hint() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, _fixture("matplotlib-qhull.log"))])
+    report = sample(
+        make_finding("no-wheel-for-python", package="matplotlib", severity=Severity.WARNING)
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails"
+    assert verification.detail.startswith(
+        "error: Failed to download any of the following: "
+        "['http://www.qhull.org/download/qhull-2020-src-8.0.2.tgz']"
+    )
+    assert "mplsetup.cfg" not in verification.detail
+
+
 def test_hf_xet_maturin_caused_by_is_the_detail_not_the_command() -> None:
     runner = FakeRunner([RunResult(0, ""), RunResult(1, _fixture("hf-xet-maturin.log"))])
     report = sample(
