@@ -231,6 +231,16 @@ def test_no_installable_file_is_left_untouched() -> None:
     assert runner.calls == []
 
 
+def test_missing_wheel_warning_is_not_built() -> None:
+    runner = FakeRunner([])
+    report = sample(make_finding("no-wheel-for-python", severity=Severity.WARNING))
+
+    result = verify(report, Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    assert result.findings[0].verification is None
+    assert runner.calls == []
+
+
 def test_not_checked_is_left_untouched() -> None:
     runner = FakeRunner([])
     report = sample(make_finding("not-checked", severity=Severity.WARNING))

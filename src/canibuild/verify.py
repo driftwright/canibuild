@@ -16,7 +16,8 @@ from .model import Finding, Report, Severity, Verification
 from .target import Target, _current_platform
 
 _UV_ENV = {"UV_NO_CONFIG": "1"}
-_EXEMPT_RULES = {"no-installable-file", "no-build", "not-checked"}
+# no-wheel-for-python predicts a source build, not a failure, so a build proves nothing.
+_EXEMPT_RULES = {"no-installable-file", "no-build", "not-checked", "no-wheel-for-python"}
 _EXPECTED_TEXT = {
     "pkg-resources": ("No module named 'pkg_resources'",),
     "build-tool-needs-pkg-resources": ("No module named 'pkg_resources'",),
