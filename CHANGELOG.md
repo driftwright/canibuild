@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.10 (2026-12-05)
+
 - Poetry 1.0 locks store a singular `marker` field; it is now applied the same way as
   the later `markers` field, so Windows-only pins such as eventgen's `pywin32==228`
   are no longer reported on linux or macOS.
