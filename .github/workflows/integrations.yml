@@ -72,6 +72,31 @@ jobs:
           assert rules == {"no-build"}, rules
           PY
 
+      - name: Git dependency is fetched, checked and built
+        id: git
+        continue-on-error: true
+        uses: ./
+        with:
+          lockfiles: examples/git/requirements.txt
+          python: "3.12"
+          verify: "true"
+
+      - name: Check the git dependency was confirmed by a real build
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.git.outcome }}
+          REPORT: ${{ steps.git.outputs.report }}
+        run: |
+          test "$OUTCOME" = failure
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          [finding] = [f for r in json.load(open(sys.argv[1])) for f in r["findings"]]
+          assert finding["rule"] == "pkg-resources", finding
+          assert finding["source"].startswith("flatdict @ git+https://github.com/gmr/flatdict@"), finding
+          assert finding["verification"]["status"] == "confirmed", finding
+          assert finding["verification"]["fix_builds"] is True, finding
+          PY
+
       - name: Lockfiles found automatically
         uses: ./
         with:

@@ -1,0 +1,1 @@
+flatdict @ git+https://github.com/gmr/flatdict@f86186671944e39ae194b49c5f444d69ffa37424
