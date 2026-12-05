@@ -28,7 +28,11 @@ def _parser() -> argparse.ArgumentParser:
         description="Check a lockfile for dependencies that will fail to build.",
     )
     parser.add_argument("lockfiles", nargs="*", metavar="LOCKFILE")
-    parser.add_argument("--python", metavar="X.Y")
+    parser.add_argument(
+        "--python",
+        metavar="X.Y",
+        help="target Python, such as 3.13, 3.15 or 3.14t (free-threaded)",
+    )
     parser.add_argument("--platform", metavar="P")
     parser.add_argument("--format", choices=["text", "json"], default="text")
     parser.add_argument("--fail-on", choices=["error", "warning", "never"], default="error")

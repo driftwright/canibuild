@@ -15,7 +15,7 @@ inputs:
     description: Directory the lockfile paths are relative to.
     default: "."
   python:
-    description: Target Python version (X.Y). Defaults to the oldest version the lockfile allows.
+    description: Target Python version, such as 3.13 or 3.14t (free-threaded). Defaults to the oldest version the lockfile allows.
     default: ""
   platform:
     description: Target platform, e.g. linux-x86_64, macos-arm64, windows-amd64. Defaults to the runner.
