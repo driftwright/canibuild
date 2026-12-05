@@ -21,6 +21,11 @@ from .sdist import SdistInfo
 
 LEGACY_REQUIRES = ["setuptools>=40.8.0"]
 LEGACY_BACKEND = "setuptools.build_meta:__legacy__"
+# setuptools 60.0.0 made the vendored distutils the default
+# (https://setuptools.pypa.io/en/latest/deprecated/distutils-legacy.html,
+# changelog #2896). On Python 3.12+ the stdlib copy is gone, so an isolated
+# build with an older pin cannot `import distutils`.
+SETUPTOOLS_PROVIDES_DISTUTILS = Version("60")
 IMPORT_EXCEPTIONS = {
     "ImportError",
     "ModuleNotFoundError",
@@ -202,6 +207,15 @@ def _selected_version(
         if not version.is_prerelease and all(specifier.contains(version) for specifier in specs)
     ]
     return _newest(candidates)
+
+
+def _setuptools_provides_distutils(env: BuildEnv) -> bool:
+    if env.setuptools is not None:
+        return env.setuptools >= SETUPTOOLS_PROVIDES_DISTUTILS
+    specs = _specifiers(env.requires, "setuptools")
+    if not specs:
+        return False
+    return all(spec.contains(SETUPTOOLS_PROVIDES_DISTUTILS) for spec in specs)
 
 
 def _version_for(requirement: Requirement, versions: Sequence[Version]) -> Version | None:
@@ -868,19 +882,38 @@ def analyze(
                     )
 
         chosen_distutils = _module_level_import(_matching_imports(imports, "distutils"))
-        if chosen_distutils is not None and python >= (3, 12) and env.setuptools is None:
-            message = (
-                "setup.py imports distutils, which was removed in Python 3.12 "
-                "and setuptools is not in the build environment"
-            )
-            if chosen_distutils.deferred:
-                message += DEFERRED_SUFFIX
-            add(
-                Severity.WARNING if chosen_distutils.deferred else Severity.ERROR,
-                "distutils",
-                message,
-                evidence=(_evidence(chosen_distutils),),
-            )
+        if python >= (3, 12) and not _setuptools_provides_distutils(env):
+            needs_distutils = chosen_distutils is not None or env.runs_setup_py
+            if needs_distutils:
+                if env.setuptools is None and chosen_distutils is not None:
+                    message = (
+                        "setup.py imports distutils, which was removed in Python 3.12 "
+                        "and setuptools is not in the build environment"
+                    )
+                elif env.setuptools is not None:
+                    message = (
+                        "the build pins setuptools "
+                        f"{env.setuptools}, which is older than "
+                        f"{SETUPTOOLS_PROVIDES_DISTUTILS}, so an isolated build on "
+                        "Python 3.12+ cannot import distutils"
+                    )
+                else:
+                    message = (
+                        "the build requires a setuptools older than "
+                        f"{SETUPTOOLS_PROVIDES_DISTUTILS}, so an isolated build on "
+                        "Python 3.12+ cannot import distutils"
+                    )
+                if chosen_distutils is not None and chosen_distutils.deferred:
+                    message += DEFERRED_SUFFIX
+                evidence = (_evidence(chosen_distutils),) if chosen_distutils is not None else ()
+                add(
+                    Severity.WARNING
+                    if chosen_distutils is not None and chosen_distutils.deferred
+                    else Severity.ERROR,
+                    "distutils",
+                    message,
+                    evidence=evidence,
+                )
 
         provided = _provided_names(env.requires)
         path_dirs = _sys_path_dirs(info.setup_py, info.files)

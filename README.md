@@ -81,7 +81,7 @@ imports, and parses them with `ast`. It never runs code from a package.
 | `setuptools-easy-install`, `setuptools-dep-util`, `setuptools-use-2to3` | `setup.py` uses a setuptools API that was removed (in 80.3, 70 and 58) and the build gets a newer setuptools |
 | `setuptools-test-command` | `setup.py` imports `setuptools.command.test`, which setuptools 72 disabled. The module still imports on setuptools 84, so the install may succeed; reported as a warning |
 | `numpy-distutils` | `setup.py` imports `numpy.distutils`, which doesn't exist on Python 3.12+ or with NumPy 2 |
-| `distutils` | `setup.py` imports `distutils` on Python 3.12+ and setuptools isn't in the build |
+| `distutils` | `setup.py` imports `distutils` on Python 3.12+ and setuptools isn't in the build, or the build pins setuptools older than 60, which is the first release that provides distutils after it left the standard library |
 | `missing-build-requires` | `setup.py` imports a module at top level (such as `torch` or `numpy`) that the sdist doesn't declare in `build-system.requires`, so the isolated build can't import it |
 | `no-installable-file` | there is no wheel for the target and no sdist |
 | `c-api-removed` | Python 3.15+: a C or C++ source calls a function that [Python 3.15 removed](https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis), such as `PyWeakref_GetObject` or `Py_GetPrefix`, outside any version check |

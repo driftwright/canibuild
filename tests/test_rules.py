@@ -177,6 +177,50 @@ def test_distutils_is_fine_with_setuptools(build_sdist: Builder) -> None:
     assert not by_rule(result, "distutils")
 
 
+def test_old_setuptools_pin_cannot_import_distutils_on_python_312(
+    build_sdist: Builder,
+) -> None:
+    # opencv-python 4.8.0.74 pins setuptools==59.2.0; the isolated build fails
+    # with No module named 'distutils' even though setup.py does not import it.
+    pyproject = '[build-system]\nrequires = ["setuptools==59.2.0", "scikit-build>=0.14.0"]\n'
+    versions = [Version("59.2.0"), Version("60.0.0"), Version("84.2.1")]
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup()\n",
+        pyproject=pyproject,
+        python=(3, 12),
+        setuptools_versions=versions,
+    )
+
+    matches = by_rule(result, "distutils")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert "59.2.0" in matches[0].message
+    assert "cannot import distutils" in matches[0].message
+
+    # The stdlib still had distutils on 3.11, and setuptools 60 provides it on 3.12+.
+    assert not by_rule(
+        findings(
+            build_sdist,
+            "from setuptools import setup\nsetup()\n",
+            pyproject=pyproject,
+            python=(3, 11),
+            setuptools_versions=versions,
+        ),
+        "distutils",
+    )
+    assert not by_rule(
+        findings(
+            build_sdist,
+            "from setuptools import setup\nsetup()\n",
+            pyproject=('[build-system]\nrequires = ["setuptools==60.0.0"]\n'),
+            python=(3, 12),
+            setuptools_versions=versions,
+        ),
+        "distutils",
+    )
+
+
 def test_missing_numpy_build_requirement(build_sdist: Builder) -> None:
     result = findings(build_sdist, "import numpy\n")
 
