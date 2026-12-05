@@ -167,13 +167,7 @@ def test_removed_api_behind_a_dead_minor_version_guard_is_not_flagged(
 def test_removed_api_in_else_of_a_dead_minor_version_guard_is_flagged(
     build_sdist: Builder,
 ) -> None:
-    source = (
-        "#if PY_MINOR_VERSION < 8\n"
-        "old();\n"
-        "#else\n"
-        "_PyInterpreterState_Get();\n"
-        "#endif\n"
-    )
+    source = "#if PY_MINOR_VERSION < 8\nold();\n#else\n_PyInterpreterState_Get();\n#endif\n"
     info = make_info(build_sdist, {"src/ext.c": source})
 
     assert len(removed(info, python=(3, 13))) == 1
@@ -183,9 +177,7 @@ def test_removed_api_behind_major_and_minor_guard_is_flagged(
     build_sdist: Builder,
 ) -> None:
     source = (
-        "#if PY_MAJOR_VERSION == 3 && PY_MINOR_VERSION >= 8\n"
-        "_PyInterpreterState_Get();\n"
-        "#endif\n"
+        "#if PY_MAJOR_VERSION == 3 && PY_MINOR_VERSION >= 8\n_PyInterpreterState_Get();\n#endif\n"
     )
     info = make_info(build_sdist, {"src/ext.c": source})
 
