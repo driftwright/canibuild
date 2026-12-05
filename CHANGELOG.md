@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The sdist reader always keeps `setup.py` and `setup.cfg`, even when the
+  archive lists them after the first 400 Python files. pandas 1.3.4 and 1.5.3
+  were missed this way and only showed `no-wheel-for-python`.
+
 ## 0.9.2 (2026-12-05)
 
 - `--verify` prefers a later `error:` line in the backend output over a

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from canibuild.sdist import MAX_FILE_SIZE, SdistError, inspect_sdist, inspect_tree
+from canibuild.sdist import MAX_FILE_SIZE, MAX_FILES, SdistError, inspect_sdist, inspect_tree
 
 Builder = Callable[[dict[str, str]], tuple[bytes, str]]
 
@@ -71,7 +71,36 @@ def test_files_map_is_limited_to_python_and_setup_cfg(build_sdist: Builder) -> N
     }
 
 
+def test_build_metadata_is_kept_when_listed_after_many_python_files(
+    build_sdist: Builder,
+) -> None:
+    """pandas 1.3.4 lists setup.py after 593 eligible .py files; do not drop it."""
+
+    archive: dict[str, str] = {
+        f"pkg-1.0/pkg/mod_{index:04d}.py": f"value = {index}\n" for index in range(MAX_FILES + 50)
+    }
+    archive["pkg-1.0/pyproject.toml"] = (
+        '[build-system]\nrequires = ["setuptools>=61"]\nbuild-backend = "setuptools.build_meta"\n'
+    )
+    archive["pkg-1.0/setup.cfg"] = "[metadata]\nname = pkg\n"
+    archive["pkg-1.0/setup.py"] = (
+        "from pkg_resources import parse_version\nfrom setuptools import setup\n"
+    )
+
+    info = inspect_sdist(*build_sdist(archive))
+
+    assert info.setup_py is not None
+    assert "from pkg_resources import parse_version" in info.setup_py
+    assert info.files["setup.cfg"] == "[metadata]\nname = pkg\n"
+    assert info.build_requires == ["setuptools>=61"]
+    assert info.build_backend == "setuptools.build_meta"
+    assert len(info.files) == MAX_FILES
+    # The cap still applies to ordinary modules listed first.
+    assert sum(1 for path in info.files if path.startswith("pkg/mod_")) == MAX_FILES - 2
+
+
 def test_native_sources_are_detected(build_sdist: Builder) -> None:
+
     data, filename = build_sdist(
         {
             "pkg-1.0/setup.py": "",

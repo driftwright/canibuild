@@ -8,7 +8,7 @@ from packaging.version import Version
 
 from canibuild.model import Severity
 from canibuild.rules import BUILD_TOOLS_NEEDING_PKG_RESOURCES, analyze, build_env
-from canibuild.sdist import SdistInfo, inspect_sdist
+from canibuild.sdist import MAX_FILES, SdistInfo, inspect_sdist
 
 Builder = Callable[[dict[str, str]], tuple[bytes, str]]
 SETUPTOOLS = [Version("84.2.1"), Version("81.0.0")]
@@ -67,7 +67,32 @@ def by_rule(result: list, rule: str) -> list:
     return [finding for finding in result if finding.rule == rule]
 
 
+def test_pkg_resources_is_found_when_setup_py_is_listed_late(build_sdist: Builder) -> None:
+    """pandas 1.3.4 and 1.5.3 put setup.py after hundreds of .py files."""
+
+    archive: dict[str, str] = {
+        f"demo-1.0/pkg/mod_{index:04d}.py": f"value = {index}\n" for index in range(MAX_FILES + 50)
+    }
+    archive["demo-1.0/setup.cfg"] = "[metadata]\nname = demo\n"
+    archive["demo-1.0/setup.py"] = (
+        "from pkg_resources import parse_version\nfrom setuptools import setup\nsetup()\n"
+    )
+    info = inspect_sdist(*build_sdist(archive))
+    result = analyze(
+        info,
+        package="demo",
+        version="1.0",
+        python=(3, 11),
+        setuptools_versions=SETUPTOOLS,
+    )
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+
+
 def test_flatdict_pkg_resources_is_an_error(build_sdist: Builder) -> None:
+
     result = findings(
         build_sdist,
         "import pkg_resources\nfrom setuptools import setup\nsetup()\n",

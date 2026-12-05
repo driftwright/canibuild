@@ -22,6 +22,8 @@ else:
 MAX_FILE_SIZE = 512 * 1024
 MAX_FILES = 400
 MAX_PYTHON_DEPTH = 3
+# Always keep these, even when the archive lists them after MAX_FILES other .py files.
+BUILD_METADATA_FILES = ("setup.py", "setup.cfg")
 MAX_TREE_ENTRIES = 5000
 MAX_C_FILES = 300
 NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".pyx", ".f", ".f90", ".rs", ".cu"}
@@ -184,7 +186,14 @@ def _build_info(
                 build_requires = [str(item) for item in requires]
 
     files: dict[str, str] = {}
+    for path in BUILD_METADATA_FILES:
+        content = contents.get(path)
+        if content is not None:
+            files[path] = content.decode("utf-8", errors="replace")
+
     for path, content in contents.items():
+        if path in files:
+            continue
         is_script = path.endswith(".py") and path.count("/") <= MAX_PYTHON_DEPTH
         if not (is_script or path == "setup.cfg"):
             continue
