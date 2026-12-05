@@ -31,8 +31,9 @@ jobs:
           lockfiles: examples/broken/requirements.txt
           python: "3.12"
           tool: uv-pip pip
+          verify: "true"
 
-      - name: Check the broken run failed and found flatdict
+      - name: Check the broken run failed, and a real build confirmed it
         shell: bash
         env:
           OUTCOME: ${{ steps.broken.outcome }}
@@ -42,8 +43,10 @@ jobs:
           python3 - "$REPORT" <<'PY'
           import json, sys
           reports = json.load(open(sys.argv[1]))
-          rules = [(f["package"], f["rule"]) for r in reports for f in r["findings"]]
-          assert ("flatdict", "pkg-resources") in rules, rules
+          [flatdict] = [f for r in reports for f in r["findings"] if f["package"] == "flatdict"]
+          assert flatdict["rule"] == "pkg-resources", flatdict
+          assert flatdict["verification"]["status"] == "confirmed", flatdict
+          assert flatdict["verification"]["fix_builds"] is True, flatdict
           PY
 
       - name: Lockfiles found automatically
