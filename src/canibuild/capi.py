@@ -146,7 +146,7 @@ def _lines_with_guards(text: str) -> list[tuple[int, str, tuple[str, ...]]]:
         keyword = directive.split(None, 1)[0] if directive else ""
         condition = directive[len(keyword) :].strip() if keyword else ""
         if keyword in {"if", "ifdef", "ifndef"}:
-            stack.append(condition)
+            stack.append(f"{keyword} {condition}")
         elif keyword == "elif" and stack:
             stack[-1] += " " + condition
         elif keyword == "else" and stack:
@@ -200,6 +200,24 @@ def _built_sources(info: SdistInfo) -> list[tuple[str, str, str]]:
     ]
 
 
+_OPT_IN = re.compile(r"(?:ifdef\s+(\w+)|if\s+defined\s*\(?\s*(\w+)\s*\)?)")
+
+
+def _opt_in(guard: str, defined: set[str], scripts: str) -> bool:
+    """True for an #ifdef X branch where nothing in the sdist defines X.
+
+    SWIG's wrappers keep code for `swig -builtin` under #ifdef SWIGPYTHON_BUILTIN,
+    which a default build never compiles.
+    """
+    match = _OPT_IN.fullmatch(guard.strip())
+    if match is None:
+        return False
+    name = match.group(1) or match.group(2)
+    if name.startswith(("Py", "PY", "_Py")):
+        return False  # set by Python's own headers, the same in every build
+    return name not in defined and name not in scripts
+
+
 def _removed_api_hits(info: SdistInfo) -> list[CHit]:
     locations: dict[str, list[tuple[str, int, str]]] = {}
     sources = _built_sources(info)
@@ -207,18 +225,31 @@ def _removed_api_hits(info: SdistInfo) -> list[CHit]:
     # version check, such as #define MY_PY_AT_LEAST(x, y) (PY_VERSION_HEX >= ...).
     provided: set[str] = set()
     guard_names = list(REMOVED_GUARDS)
+    defined: set[str] = set()
     # Look at every source here, built or not: a missed shim would be a false alarm.
     for text in info.c_sources.values():
-        for match in _DEFINE.finditer(_strip_comments_and_strings(text)):
+        stripped = _strip_comments_and_strings(text)
+        lines = _lines_with_guards(stripped)
+        for match in _DEFINE.finditer(stripped):
             name, body = match.group(1), match.group(2)
+            defined.add(name)
+            lineno = stripped.count("\n", 0, match.start()) + 1
             if name in REMOVED_APIS:
                 provided.add(name)
-            elif any(word in body for word in REMOVED_GUARDS):
+            elif any(word in body for word in REMOVED_GUARDS) or _is_guarded(
+                lines[lineno - 1][2], REMOVED_GUARDS
+            ):
+                # A version check in a macro, or a macro only defined on some versions;
+                # SWIG defines SWIG_PYTHON_SLOW_GETSET_THIS under #if PY_VERSION_HEX.
                 guard_names.append(name)
     guard_words = tuple(guard_names)
+    # Macros the build might set: defined in a source, or named in a build script.
+    scripts = "\n".join(info.files.values())
     for path, text, stripped in sources:
         for lineno, line, guards in _lines_with_guards(stripped):
             if _is_guarded(guards, guard_words):
+                continue
+            if any(_opt_in(guard, defined, scripts) for guard in guards):
                 continue
             for symbol in REMOVED_APIS:
                 if symbol in provided:
@@ -346,11 +377,19 @@ def _setup_py_define_macros(text: str) -> list[int]:
 def _limited_api_c_hits(info: SdistInfo) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     pattern = re.compile(r"^\s*#\s*define\s+Py_LIMITED_API\b")
+    defined = {
+        match.group(1)
+        for text in info.c_sources.values()
+        for match in _DEFINE.finditer(_strip_comments_and_strings(text))
+    }
+    scripts = "\n".join(info.files.values())
     for path, text, stripped in _built_sources(info):
         for lineno, line, guards in _lines_with_guards(stripped):
             if not pattern.match(line):
                 continue
             if _is_guarded(guards, LIMITED_API_GUARDS):
+                continue
+            if any(_opt_in(guard, defined, scripts) for guard in guards):
                 continue
             where = f"Py_LIMITED_API in {path}"
             found.append((where, f"{path}:{lineno}: {_source_line(text, lineno)}"))

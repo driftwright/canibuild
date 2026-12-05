@@ -272,3 +272,36 @@ def test_c_templates_in_a_pure_setuptools_project_are_not_flagged(build_sdist: B
         '[tool.setuptools]\next-modules = [{name = "m", sources = ["m.c"]}]\n'
     )
     assert len(removed(make_info(build_sdist, files))) == 1
+
+
+def test_removed_api_in_swig_optional_code_is_not_flagged(build_sdist: Builder) -> None:
+    # sentencepiece 0.2.0's SWIG wrapper; it builds on Python 3.15.
+    source = (
+        "#if PY_VERSION_HEX>=0x03000000\n#define SWIG_PYTHON_SLOW_GETSET_THIS\n#endif\n"
+        "#ifdef SWIGPYTHON_BUILTIN\n# ifdef PyWeakref_CheckProxy\n"
+        "  pyobj = PyWeakref_GET_OBJECT(pyobj);\n# endif\n#else\n"
+        "#if !defined(SWIG_PYTHON_SLOW_GETSET_THIS)\n"
+        "  PyObject *wobj = PyWeakref_GET_OBJECT(pyobj);\n#endif\n#endif\n"
+    )
+    info = make_info(build_sdist, {"src/wrap.cxx": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_under_a_macro_the_build_defines_is_flagged(build_sdist: Builder) -> None:
+    source = "#ifdef WITH_WEAKREFS\nPyWeakref_GetObject(ref);\n#endif\n"
+    setup_py = (
+        "from setuptools import Extension, setup\n"
+        'setup(ext_modules=[Extension("m", ["m.c"], define_macros=[("WITH_WEAKREFS", 1)])])\n'
+    )
+    optional = make_info(build_sdist, {"m.c": source})
+    enabled = make_info(build_sdist, {"m.c": source, "setup.py": setup_py})
+
+    assert removed(optional) == []
+    assert len(removed(enabled)) == 1
+
+
+def test_limited_api_define_behind_an_unset_switch_is_not_flagged(build_sdist: Builder) -> None:
+    source = "#ifdef USE_STABLE_ABI\n#define Py_LIMITED_API 0x03080000\n#endif\n"
+
+    assert limited(make_info(build_sdist, {"src/mod.c": source}), python=(3, 14)) == []
