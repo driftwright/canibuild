@@ -6,6 +6,8 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from packaging.utils import canonicalize_name
+
 
 class Severity(str, enum.Enum):
     """How sure we are that a dependency will fail to build.
@@ -86,8 +88,6 @@ class BuildPolicy:
 
     @staticmethod
     def _canonical(name: str) -> str:
-        from packaging.utils import canonicalize_name
-
         return str(canonicalize_name(name))
 
     def forbids_wheels(self, name: str) -> bool:
