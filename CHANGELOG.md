@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-05)
 
 - `--verify` reports `builds-without-extension` when a `no-wheel-for-python` package
   builds but installs with no compiled modules, while its wheels for other Pythons have
