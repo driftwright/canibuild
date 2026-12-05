@@ -343,6 +343,7 @@ def _check_pin(
             tool_versions={
                 tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES
             },
+            free_threaded=target.free_threaded,
         )
 
     def sdist_is_clean(version: str, item: FileInfo) -> bool:
@@ -518,6 +519,7 @@ def _check_direct(
         setuptools_versions=shared.get("setuptools"),
         numpy_versions=shared.get("numpy"),
         tool_versions={tool: shared.get(tool) for tool in rules.BUILD_TOOLS_NEEDING_PKG_RESOURCES},
+        free_threaded=target.free_threaded,
     )
     if not any(finding.severity.rank > Severity.INFO.rank for finding in findings):
         findings.append(
