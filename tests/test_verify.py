@@ -771,3 +771,22 @@ def test_fails_differently_shows_the_compiler_error_not_the_command_line() -> No
     assert verification is not None
     assert verification.status == "fails-differently"
     assert verification.detail.startswith("asyncpg/pgproto/pgproto.c:1667:39: error: implicit")
+
+
+def test_fails_differently_skips_the_setuptools_command_line_when_it_comes_first() -> None:
+    log = (
+        "error: Command ['cc', '-pthread', '-fno-omit-frame-pointer', '-c', "
+        "'asyncpg/pgproto/pgproto.c'] returned non-zero exit status 1.\n"
+        "      asyncpg/pgproto/pgproto.c:1667:39: error: implicit declaration of function "
+        "'_PyInterpreterState_GetConfig'\n"
+    )
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, log)])
+
+    result = verify(
+        sample(make_finding("pkg-resources")), target(), runner=runner, uv="/usr/bin/uv"
+    )
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails-differently"
+    assert verification.detail.startswith("asyncpg/pgproto/pgproto.c:1667:39: error: implicit")

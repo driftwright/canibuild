@@ -68,6 +68,9 @@ class RemovedApi:
     removed_in: Version
     rule: str
     name: str
+    # False when setuptools disabled the API but the import still succeeds
+    # (setuptools 84 still ships setuptools.command.test).
+    breaks_install: bool = True
 
 
 REMOVED_SETUPTOOLS_APIS: list[RemovedApi] = [
@@ -91,6 +94,7 @@ REMOVED_SETUPTOOLS_APIS: list[RemovedApi] = [
         Version("72.0.0"),
         "setuptools-test-command",
         "setuptools.command.test",
+        breaks_install=False,
     ),
     RemovedApi(
         "setuptools.dep_util",
@@ -789,14 +793,21 @@ def analyze(
             )
             if env.setuptools is None or env.setuptools < api.removed_in:
                 continue
-            message = (
-                f"setup.py imports {api.name}, which setuptools "
-                f"{api.removed_in} removed; a fresh build gets setuptools {env.setuptools}"
-            )
+            if api.breaks_install:
+                message = (
+                    f"setup.py imports {api.name}, which setuptools "
+                    f"{api.removed_in} removed; a fresh build gets setuptools {env.setuptools}"
+                )
+            else:
+                message = (
+                    f"setup.py imports {api.name}, which setuptools "
+                    f"{api.removed_in} disabled; a fresh build gets setuptools "
+                    f"{env.setuptools} (the module still imports, so the install may succeed)"
+                )
             if chosen.deferred:
                 message += DEFERRED_SUFFIX
             add(
-                Severity.WARNING if chosen.deferred else Severity.ERROR,
+                Severity.WARNING if (chosen.deferred or not api.breaks_install) else Severity.ERROR,
                 rule,
                 message,
                 evidence=(_evidence(chosen),),

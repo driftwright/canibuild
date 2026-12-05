@@ -37,6 +37,7 @@ _FALLBACK_MARKERS = re.compile(
 _UNSUCCESSFUL = {"confirmed", "fails-differently", "fails", "builds-without-extension"}
 # uv's own summary lines, which come before the backend's output.
 _UV_WRAPPER = re.compile(r"^\s*(?:error: Failed to (?:build|download)|cause:|hint:|help:|×|╰─▶)")
+_SETUPTOOLS_COMMAND_ERROR = re.compile(r"^\s*error: [Cc]ommand\b")
 _EXPECTED_TEXT = {
     "pkg-resources": ("No module named 'pkg_resources'",),
     "build-tool-needs-pkg-resources": ("No module named 'pkg_resources'",),
@@ -135,7 +136,7 @@ def _first_error_line(output: str) -> str:
     """The first error the build printed, such as the compiler's, not uv's summary."""
     lines = _backend_lines(output)
     for index, line in enumerate(lines):
-        if _UV_WRAPPER.match(line):
+        if _UV_WRAPPER.match(line) or _SETUPTOOLS_COMMAND_ERROR.match(line):
             continue
         if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*[\w.]*(?:Error|Exception)\b", line):
             text = line.strip()

@@ -220,13 +220,17 @@ def test_use_2to3_is_an_error(build_sdist: Builder) -> None:
     assert matches[0].build_constraint == "setuptools<58"
 
 
-def test_setuptools_test_command_is_an_error(build_sdist: Builder) -> None:
+def test_setuptools_test_command_is_a_warning(build_sdist: Builder) -> None:
+    # setuptools 72 disabled the test command but still ships the module, so a
+    # PEP 517 install of e.g. SQLAlchemy 1.4.50 still succeeds.
     result = findings(build_sdist, "from setuptools.command import test\n")
 
     matches = by_rule(result, "setuptools-test-command")
     assert len(matches) == 1
-    assert matches[0].severity is Severity.ERROR
+    assert matches[0].severity is Severity.WARNING
     assert matches[0].build_constraint == "setuptools<72"
+    assert "disabled" in matches[0].message
+    assert "still imports" in matches[0].message
 
 
 def test_native_extension_is_info(build_sdist: Builder) -> None:
