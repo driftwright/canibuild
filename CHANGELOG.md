@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2 (2026-12-05)
+
 - `--verify` prefers a later `error:` line in the backend output over a
   leading help line, so matplotlib 3.8.1 reports the failed qhull download
   instead of "Edit mplsetup.cfg to change the build options".
