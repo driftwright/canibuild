@@ -117,8 +117,15 @@ def _venv_python(venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
-def _install_argv(uv: str, python: Path, package: str, version: str, index_url: str) -> list[str]:
-    return [
+def _install_argv(
+    uv: str,
+    python: Path,
+    package: str,
+    version: str,
+    index_url: str,
+    source: str | None = None,
+) -> list[str]:
+    argv = [
         uv,
         "pip",
         "install",
@@ -127,12 +134,13 @@ def _install_argv(uv: str, python: Path, package: str, version: str, index_url: 
         str(python),
         "--no-deps",
         "--no-cache",
-        "--no-binary",
-        package,
-        "--index-url",
-        index_url,
-        f"{package}=={version}",
     ]
+    if source is None:
+        argv.extend(["--no-binary", package])
+    argv.extend(
+        ["--index-url", index_url, source if source is not None else f"{package}=={version}"]
+    )
+    return argv
 
 
 def _verify_group(
@@ -140,6 +148,7 @@ def _verify_group(
     *,
     package: str,
     version: str,
+    source: str | None = None,
     target: Target,
     uv: str,
     runner: Runner,
@@ -180,7 +189,7 @@ def _verify_group(
             )
             return [Verification("skipped", detail) for _ in findings]
 
-        argv = _install_argv(uv, python, package, version, index_url)
+        argv = _install_argv(uv, python, package, version, index_url, source)
         try:
             result = runner(argv, timeout, env)
         except OSError as exc:
@@ -245,7 +254,7 @@ def verify(
             findings[index] = replace(findings[index], verification=skipped)
         return replace(report, findings=findings)
 
-    groups: dict[tuple[str, str], list[int]] = {}
+    groups: dict[tuple[str, str, str | None], list[int]] = {}
     for index in candidates:
         finding = findings[index]
         if finding.version is None:
@@ -254,14 +263,16 @@ def verify(
                 verification=Verification("skipped", "package is not pinned to a version"),
             )
             continue
-        groups.setdefault((finding.package, finding.version), []).append(index)
+        key = (finding.package, finding.version, finding.source)
+        groups.setdefault(key, []).append(index)
 
     fix_cache: dict[tuple[str, str, str], bool] = {}
-    for (package, version), indexes in groups.items():
+    for (package, version, source), indexes in groups.items():
         verifications = _verify_group(
             [findings[index] for index in indexes],
             package=package,
             version=version,
+            source=source,
             target=target,
             uv=uv_path,
             runner=runner,

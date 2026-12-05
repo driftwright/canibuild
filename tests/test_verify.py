@@ -31,6 +31,7 @@ def make_finding(
     severity: Severity = Severity.ERROR,
     message: str = "m",
     build_constraint: str | None = None,
+    source: str | None = None,
 ) -> Finding:
     return Finding(
         package=package,
@@ -39,6 +40,7 @@ def make_finding(
         rule=rule,
         message=message,
         build_constraint=build_constraint,
+        source=source,
     )
 
 
@@ -95,6 +97,20 @@ def test_install_argv_has_the_expected_options() -> None:
     assert "demo" in argv
     assert "--index-url" in argv
     assert "https://example/simple" in argv
+    assert "--no-deps" in argv
+
+
+def test_finding_with_source_installs_the_direct_requirement() -> None:
+    source = "demo @ git+https://example.test/repo.git@abc123"
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, "No module named 'pkg_resources'")])
+    report = sample(make_finding("pkg-resources", source=source))
+
+    verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    argv = install_calls(runner)[0]
+    assert source in argv
+    assert "demo==1.0" not in argv
+    assert "--no-binary" not in argv
     assert "--no-deps" in argv
 
 
