@@ -9,6 +9,18 @@
   cache directory), so repeated runs don't fetch them again.
 - A failed build's detail includes an exception's message when it is on the next line,
   such as Pillow's `RequiredDependencyException`, instead of uv's "Failed to build".
+- A Cargo build-script failure includes the script's own error, for example PyO3
+  rejecting a Python newer than it supports, instead of only "failed to run custom
+  build command".
+- The setup.py path check follows `sys.path` inserts of directories held in a
+  variable, such as grpcio's `PYTHON_STEM = os.path.join("src", "python", "grpcio")`
+  then `sys.path.insert(0, os.path.abspath(PYTHON_STEM))`. That removes grpcio 1.71.0's
+  false `missing-build-requires` findings.
+- `--verify` prefers the compiler's error when a finding fails differently, and skips
+  setuptools' `error: Command ['cc', ...]` line so a later compiler error is shown.
+- `setuptools-test-command` is a warning, not an error. setuptools 72 disabled the
+  test command, but setuptools 84 still ships the module, so a PEP 517 install of
+  SQLAlchemy 1.4.50 still succeeds.
 
 ## 0.7.0 (2026-12-05)
 

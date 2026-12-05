@@ -78,7 +78,8 @@ imports, and parses them with `ast`. It never runs code from a package.
 | --- | --- |
 | `pkg-resources` | `setup.py` (or a local module it imports) imports `pkg_resources` and the build would get setuptools 82 or newer |
 | `build-tool-needs-pkg-resources` | `setup_requires` or `build-system.requires` pins setuptools-scm older than 6.3 or pbr older than 7.0, which import `pkg_resources` themselves |
-| `setuptools-easy-install`, `setuptools-test-command`, `setuptools-dep-util`, `setuptools-use-2to3` | `setup.py` uses a setuptools API that was removed (in 80.3, 72, 70 and 58) and the build gets a newer setuptools |
+| `setuptools-easy-install`, `setuptools-dep-util`, `setuptools-use-2to3` | `setup.py` uses a setuptools API that was removed (in 80.3, 70 and 58) and the build gets a newer setuptools |
+| `setuptools-test-command` | `setup.py` imports `setuptools.command.test`, which setuptools 72 disabled. The module still imports on setuptools 84, so the install may succeed; reported as a warning |
 | `numpy-distutils` | `setup.py` imports `numpy.distutils`, which doesn't exist on Python 3.12+ or with NumPy 2 |
 | `distutils` | `setup.py` imports `distutils` on Python 3.12+ and setuptools isn't in the build |
 | `missing-build-requires` | `setup.py` imports a module at top level (such as `torch` or `numpy`) that the sdist doesn't declare in `build-system.requires`, so the isolated build can't import it |
@@ -317,7 +318,11 @@ Running the same lockfiles with `--verify` confirmed all 9 build failures it cou
 `pkg_resources` cases build.
 
 The lockfiles, their commits and the per-package results are in
-[`docs/validation.md`](docs/validation.md).
+[`docs/validation.md`](docs/validation.md). The same 13 lockfiles were also checked
+with `--verify` on CPython 3.15.2 and 3.14.10+freethreaded; that section of the
+validation notes records confirmed failures, source builds that still work, packages
+that install without an optional extension, and the remaining false positives and
+misses.
 
 ## Usage
 

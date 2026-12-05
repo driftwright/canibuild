@@ -176,3 +176,138 @@ bitarray` for `test`) and pymssql had imports in those branches.
 | numpy 1.26.4 | builds | fails: `'PyObject' has no member named 'ob_refcnt'` |
 | PyYAML 6.0.1 | builds-without-extension: `fatal error: yaml.h: No such file or directory` (no libyaml headers on the machine) | builds-without-extension (same) |
 | Pillow 11.0.0 | builds-without-extension: `PIL._imagingcms` missing against the cp313 wheel (no lcms2 headers) | not tried |
+
+## `--verify` on Python 3.15 and 3.14t (0.8.0)
+
+Run on 2026-12-05 with canibuild 0.7.1.dev0 (the 0.8.0 code), uv-managed CPython
+3.15.2 and 3.14.10+freethreaded, GCC 14, rustc 1.85.1, on Debian 13 linux-x86_64.
+The machine had a C/C++ toolchain, cmake, ninja, pkg-config, and headers for
+libffi, zlib, libjpeg, OpenSSL and libpq. It did not have libyaml, lcms2,
+FreeType, libwebp, libavif, a BLAS library or gfortran.
+
+The same 13 lockfiles were checked with `--python 3.15` and `--python 3.14t`,
+`--platform current` and `--verify` (up to 3 builds at once, 1500s per build).
+Every run finished; none timed out. Counts below are unique
+`(package, version, rule)` pairs; a pin that appears in several lockfiles is
+counted once.
+
+### Finding counts by rule
+
+| Rule | 3.15 | 3.14t |
+| --- | ---: | ---: |
+| `no-wheel-for-python` | 56 | 60 |
+| `pkg-resources` | 8 | 7 |
+| `c-api-removed` | 1 | 0 |
+| `missing-build-requires` | 1 | 1 |
+| `setuptools-test-command` | 1 | 1 |
+| `no-installable-file` | 14 | 14 |
+| `native-extension` (info) | 63 | 65 |
+| `builds-from-source` (info) | 20 | 20 |
+
+`uvloop` 0.22.1 is in the 3.15 `pkg-resources` count only: it has a `cp314t`
+wheel, so 3.14t does not build it from source. `psycopg2-binary` 2.9.9 is the
+`c-api-removed` finding on 3.15; on 3.14t that API is still present and the
+package is reported as `no-wheel-for-python`.
+
+Info findings (`native-extension`, `builds-from-source`) and
+`no-installable-file` (nothing to build) are not passed to `--verify`.
+
+### `--verify` status
+
+| Status | 3.15 | 3.14t |
+| --- | ---: | ---: |
+| confirmed | 8 | 7 |
+| refuted | 2 | 1 |
+| fails-differently | 1 | 1 |
+| builds | 25 | 25 |
+| builds-without-extension | 6 | 6 |
+| fails | 25 | 29 |
+
+Confirmed, with the same causes as in earlier sections: `flatdict` 4.0.1,
+`openai-whisper` 20231117 and 20240930, `salib` 1.3.12, `mmcv` 2.2.0 and
+`jhj0517-whisper` (`pkg-resources`; `setuptools<82` still gets past the import,
+then some of those packages fail on a later `KeyError: '__version__'`);
+`flash_attn` 2.8.3.post2 (`missing-build-requires`: `torch`, and with `torch`
+added, `CUDA_HOME` is unset); and on 3.15 only, `psycopg2-binary` 2.9.9
+(`c-api-removed`: `PyWeakref_GetObject` in `psycopg/connection_int.c`).
+
+`builds-without-extension`, all with the right missing modules and, where the
+header is known, a system-package hint:
+
+| Package | 3.15 | 3.14t |
+| --- | --- | --- |
+| PyYAML 6.0.1, 6.0.2 and 6.0.3 | no `yaml._yaml` (`yaml.h`; hint: `libyaml-dev`) | same |
+| Pillow 11.2.1 | missing `PIL._imagingcms`, `PIL._imagingft`, `PIL._webp` (hints: lcms2, FreeType, libwebp, libavif) | same |
+| Pillow 11.3.0 | those four, plus `PIL._avif` | not built from source (has a `cp314t` wheel) |
+| zeroconf 0.149.16 | installed none of 18 compiled modules; no hint | same |
+| numba 0.63.1 | fails (see below) | missing `numba.np.ufunc.tbbpool` (1 of 14) |
+
+### False positives and misses
+
+`SQLAlchemy` 1.4.50 was reported as an error for importing
+`setuptools.command.test` (setuptools 72) and `--verify` refuted it: the sdist
+builds on both targets. setuptools 84.2.1 still ships the module (the test
+command is disabled; the import only warns). From 0.8.0 this is a warning, not
+an error. `setuptools.command.easy_install` also still imports on 84.2.1; that
+rule was not hit in these lockfiles. `setuptools.package_index` and
+`setuptools.dep_util` really are gone.
+
+`uvloop` 0.22.1 (`pkg-resources`, warning, 3.15 only) was refuted. The import
+sits inside `if need_cythonize:` in a loop that first substitutes the shipped
+`.c` files for `.pyx` sources; this sdist already has the `.c` files, so the
+import never runs. The static check does not yet see a file check that happens
+in a loop. `asyncpg` 0.29.0 uses the same pattern, but `--verify` classified it
+as `fails-differently` because the C compile failed first (the detail now shows
+the compiler's error, not setuptools' `Command ['cc', ...]` line).
+
+### Source builds that fail, or fail only on one target
+
+These are `no-wheel-for-python` findings that `--verify` actually built. Some
+failures are the package on that Python; some are this machine.
+
+Real target problems (the same source builds on the other interpreter, or fails
+for a Python/API reason):
+
+| Package | 3.15 | 3.14t |
+| --- | --- | --- |
+| numpy 1.26.4 | builds | fails: `'PyObject' has no member named 'ob_refcnt'` |
+| zstandard 0.23.0 | builds | fails: same `ob_refcnt` error |
+| msgpack 1.1.0 | builds | fails: `unknown type name '__pyx_vectorcallfunc'` |
+| aiohttp 3.11.16 | builds | fails: same `__pyx_vectorcallfunc` error |
+| pydantic-core 2.41.5, rpds-py 0.30.0, tiktoken 0.12.0, fastuuid 0.14.0 | fail: PyO3 supports up to 3.14 | build |
+| numba 0.63.1 | fails: only `>=3.10,<3.15` | builds without `tbbpool` |
+| numba 0.61.0 and 0.61.2 | fail: only `<3.14` | same version gate |
+
+Other failures that `--verify` reported, with their cause:
+
+- PyO3 too old for the target: on 3.15, `orjson` 3.10.18 and 3.11.5,
+  `pydantic-core` 2.33.2, `rpds-py` 0.28.0, `sphn` 0.1.12, `tiktoken` 0.9.0;
+  on 3.14t, `pydantic-core` 2.33.2, `safetensors` 0.5.3, `sphn` 0.1.12 and
+  `tiktoken` 0.9.0 (PyO3 supports only up to 3.13).
+- `llvmlite` 0.44.0 and 0.46.0: `Popen.__init__() got an unexpected keyword
+  argument 'dry_run'` on both targets.
+- `psycopg2-binary` 2.9.9 on 3.14t: implicit declaration of `_PyInterpreterState_Get`. That is a free-threaded C problem the static
+  rules do not look for (the `c-api-removed` check is for APIs Python 3.15
+  removed).
+- `opencv-python` 4.8.0.74 on 3.14t (abi3 wheels do not install on 3.14t):
+  `No module named 'distutils'`. The `distutils` rule did not fire, because
+  setuptools is in the build; isolated builds can still fail to import it.
+  Left as a known miss.
+- Environment-limited, not a canibuild miss: `numpy` 1.26 and 1.26.0 need BLAS
+  (`No BLAS library detected`); `scipy` 1.15.2 and 1.15.3 need gfortran on
+  3.15, and on 3.14t those and 1.11.4 fail with `Compiler cython cannot
+  compile programs` (1.11.4 does that on 3.15 too); `matplotlib` 3.8.1 tries
+  to download qhull over plain HTTP; `pydantic-core` 2.46.4 needs rustc 1.88
+  and `orjson` 3.13.0 on 3.14t needs rustc 1.95 (this machine has 1.85.1);
+  `grpcio` 1.71.0 builds on 3.15 but was killed by the OOM killer on 3.14t
+  (`cc1plus`).
+- Weak extracted errors, still correctly marked `fails`: `tokenizers` 0.15.2
+  and 0.20.3 (`Failed to download and build`), `av` 13.1.0 (`Failed to
+  build`), and `hf-xet` 1.1.2 and 1.2.0 on 3.14t (maturin returned 1, without
+  the Cargo line).
+
+25 packages on 3.15 and 25 on 3.14t built from the sdist with their compiled
+modules intact, including `cffi` 1.17.1, `greenlet` 3.3.1, `markupsafe` 3.0.2
+and 3.0.3, `numpy` 2.1.3 and 2.3.5, `sentencepiece` 0.2.0 and `onnx` 1.18.0.
+On 3.14t, `tokenizers` 0.22.2, `tiktoken` 0.12.0 and `pydantic-core` 2.41.5
+are in that set too (they fail on 3.15, as above).
