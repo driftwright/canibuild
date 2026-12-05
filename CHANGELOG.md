@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.3 (2026-12-05)
+
 - The sdist reader always keeps `setup.py` and `setup.cfg`, even when the
   archive lists them after the first 400 Python files. pandas 1.3.4 and 1.5.3
   were missed this way and only showed `no-wheel-for-python`.
