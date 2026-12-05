@@ -270,6 +270,32 @@ def test_module_from_a_directory_setup_py_adds_to_sys_path_is_local(
     ]
 
 
+def test_sys_path_directory_held_in_a_variable_is_followed(build_sdist: Builder) -> None:
+    # grpcio: PYTHON_STEM = os.path.join("src", "python", "grpcio"), then
+    # sys.path.insert(0, os.path.abspath(PYTHON_STEM)).
+    setup_py = (
+        "import os, sys\n"
+        'PYTHON_STEM = os.path.join("src", "python", "pkg")\n'
+        "sys.path.insert(0, os.path.abspath(PYTHON_STEM))\n"
+        "import _patch\nimport _missing\n"
+    )
+    result = findings(build_sdist, setup_py, extra={"src/python/pkg/_patch.py": ""})
+
+    assert [item.message.split(",")[0] for item in by_rule(result, "missing-build-requires")] == [
+        "setup.py imports _missing"
+    ]
+
+
+def test_sys_path_directory_outside_the_sdist_is_not_followed(build_sdist: Builder) -> None:
+    setup_py = (
+        "import os, sys\nHERE = os.path.dirname(os.path.abspath(__file__))\n"
+        'sys.path.insert(0, os.path.join(HERE, "..", "other"))\nimport _patch\n'
+    )
+    result = findings(build_sdist, setup_py, extra={"other/_patch.py": ""})
+
+    assert len(by_rule(result, "missing-build-requires")) == 1
+
+
 def test_class_body_import_is_ignored_for_missing_requires(build_sdist: Builder) -> None:
     result = findings(build_sdist, "class Build:\n    import numpy\n")
 

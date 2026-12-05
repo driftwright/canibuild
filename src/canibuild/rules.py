@@ -452,11 +452,60 @@ def _local_file(module: str, files: dict[str, str]) -> str | None:
     return None
 
 
+_PATH_PASSTHROUGH = {"abspath", "normpath", "realpath", "resolve", "absolute", "str", "Path"}
+
+
+def _path_text(node: ast.expr, names: dict[str, str]) -> str | None:
+    """A path expression as a relative directory of the sdist ("" is its root).
+
+    Handles string literals, names bound to such paths earlier in the file, os.path.join,
+    "/" on Paths, abspath-like wrappers, and the script's own directory (``__file__``,
+    os.getcwd()). Anything else is None.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value.strip("/").replace("\\", "/")
+    if isinstance(node, ast.Name):
+        return "__file__" if node.id == "__file__" else names.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        parts = [_path_text(node.left, names), _path_text(node.right, names)]
+        return None if None in parts else "/".join(p for p in parts if p)
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        inner = _path_text(node.value, names)
+        return "" if inner == "__file__" else None
+    if not isinstance(node, ast.Call):
+        return None
+    func = ast.unparse(node.func)
+    last = func.rsplit(".", 1)[-1]
+    if func in {"os.getcwd", "Path.cwd"}:
+        return ""
+    if last == "dirname" and len(node.args) == 1:
+        inner = _path_text(node.args[0], names)
+        return "" if inner == "__file__" else None
+    if last in _PATH_PASSTHROUGH and len(node.args) <= 1:
+        target = (
+            node.args[0]
+            if node.args
+            else node.func.value
+            if isinstance(node.func, ast.Attribute)
+            else None
+        )
+        inner = _path_text(target, names) if target is not None else None
+        return inner
+    if last == "join":
+        parts = [_path_text(argument, names) for argument in node.args]
+        if None in parts or "__file__" in parts:
+            return None
+        return "/".join(p for p in parts if p)
+    return None
+
+
 def _sys_path_dirs(setup_py: str | None, files: dict[str, str]) -> list[str]:
     """Directories of the sdist that setup.py puts on sys.path.
 
     psutil, for example, runs sys.path.insert(0, os.path.join(HERE, "psutil")) and then
-    imports _common. Only string literals naming a directory in the sdist count.
+    imports _common; grpcio inserts abspath(PYTHON_STEM) with PYTHON_STEM =
+    os.path.join("src", "python", "grpcio"). Only paths that resolve to a directory
+    in the sdist count.
     """
     if setup_py is None:
         return []
@@ -464,6 +513,14 @@ def _sys_path_dirs(setup_py: str | None, files: dict[str, str]) -> list[str]:
         tree = ast.parse(setup_py)
     except SyntaxError:
         return []
+    names: dict[str, str] = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target = statement.targets[0]
+            if isinstance(target, ast.Name):
+                text = _path_text(statement.value, names)
+                if text is not None and text != "__file__":
+                    names[target.id] = text
     found: list[str] = []
     for node in ast.walk(tree):
         if not (
@@ -471,12 +528,16 @@ def _sys_path_dirs(setup_py: str | None, files: dict[str, str]) -> list[str]:
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in {"insert", "append"}
             and ast.unparse(node.func.value) == "sys.path"
+            and node.args
         ):
             continue
-        for argument in ast.walk(node):
-            if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
-                continue
-            directory = argument.value.strip("/").replace("\\", "/")
+        candidates = [_path_text(node.args[-1], names)]
+        if None in candidates:
+            # Not a path worked out above: fall back to any literal naming a directory.
+            for argument in ast.walk(node):
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    candidates.append(argument.value.strip("/").replace("\\", "/"))
+        for directory in candidates:
             if directory and any(path.startswith(directory + "/") for path in files):
                 found.append(directory)
     return found
