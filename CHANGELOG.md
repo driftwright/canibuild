@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An import inside an `except` block is a warning, like an import inside a function,
+  instead of an error. cryptography 38.0.1 only imports `pkg_resources` after `setup()`
+  fails, to print debug assistance, so a fresh build was a false error.
+
 ## 0.9.7 (2026-12-05)
 
 - When a lockfile lists an sdist or wheel by filename only, as `poetry.lock` does,

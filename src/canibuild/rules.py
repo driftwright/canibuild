@@ -64,6 +64,7 @@ BUILD_TOOLS_NEEDING_PKG_RESOURCES = {
     "pbr": Version("7.0.0"),
 }
 DEFERRED_SUFFIX = " (inside a function; fails if that code runs during the build)"
+EXCEPT_SUFFIX = " (inside an except block; fails if that code runs during the build)"
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,15 @@ class _Import:
     deferred: bool
     file: str
     display: str
+    deferred_where: str | None = None
+
+
+def _deferred_suffix(item: _Import) -> str:
+    if not item.deferred:
+        return ""
+    if item.deferred_where == "except":
+        return EXCEPT_SUFFIX
+    return DEFERRED_SUFFIX
 
 
 @dataclass(frozen=True)
@@ -323,6 +333,7 @@ class _Collector(ast.NodeVisitor):
         self.dead = dead or set()
         self.guarded = 0
         self.deferred = 0
+        self.deferred_in_except = 0
         self.imports: list[_Import] = []
         self.setup_calls: list[_SetupCall] = []
         self.setup_requires: list[_SetupRequires] = []
@@ -330,14 +341,21 @@ class _Collector(ast.NodeVisitor):
     def _add(self, module: str, lineno: int, display: str) -> None:
         if not module:
             return
+        if self.deferred > 0:
+            deferred_where = "function"
+        elif self.deferred_in_except > 0:
+            deferred_where = "except"
+        else:
+            deferred_where = None
         self.imports.append(
             _Import(
                 module=module,
                 lineno=lineno,
                 guarded=self.guarded > 0,
-                deferred=self.deferred > 0,
+                deferred=deferred_where is not None,
                 file=self.filename,
                 display=display,
+                deferred_where=deferred_where,
             )
         )
 
@@ -442,7 +460,9 @@ class _Collector(ast.NodeVisitor):
         if guarded:
             self.guarded -= 1
         for handler in node.handlers:
+            self.deferred_in_except += 1
             self.visit(handler)
+            self.deferred_in_except -= 1
         for statement in node.orelse:
             self.visit(statement)
         for statement in node.finalbody:
@@ -784,8 +804,7 @@ def analyze(
                 "setup.py imports pkg_resources, which setuptools 82 removed; "
                 f"a fresh build gets setuptools {env.setuptools}"
             )
-            if pkg_resources.deferred:
-                message += DEFERRED_SUFFIX
+            message += _deferred_suffix(pkg_resources)
             add(
                 Severity.WARNING if pkg_resources.deferred else Severity.ERROR,
                 "pkg-resources",
@@ -818,8 +837,7 @@ def analyze(
                     f"{api.removed_in} disabled; a fresh build gets setuptools "
                     f"{env.setuptools} (the module still imports, so the install may succeed)"
                 )
-            if chosen.deferred:
-                message += DEFERRED_SUFFIX
+            message += _deferred_suffix(chosen)
             add(
                 Severity.WARNING if (chosen.deferred or not api.breaks_install) else Severity.ERROR,
                 rule,
@@ -846,8 +864,7 @@ def analyze(
         if chosen_numpy is not None:
             if python >= (3, 12):
                 message = "numpy.distutils does not exist on Python 3.12+"
-                if chosen_numpy.deferred:
-                    message += DEFERRED_SUFFIX
+                message += _deferred_suffix(chosen_numpy)
                 add(
                     Severity.WARNING if chosen_numpy.deferred else Severity.ERROR,
                     "numpy-distutils",
@@ -871,8 +888,7 @@ def analyze(
                         "setup.py imports numpy.distutils, which numpy 2 removed; "
                         f"a fresh build gets numpy {numpy_version}"
                     )
-                    if chosen_numpy.deferred:
-                        message += DEFERRED_SUFFIX
+                    message += _deferred_suffix(chosen_numpy)
                     add(
                         Severity.WARNING if chosen_numpy.deferred else Severity.ERROR,
                         "numpy-distutils",
@@ -903,8 +919,8 @@ def analyze(
                         f"{SETUPTOOLS_PROVIDES_DISTUTILS}, so an isolated build on "
                         "Python 3.12+ cannot import distutils"
                     )
-                if chosen_distutils is not None and chosen_distutils.deferred:
-                    message += DEFERRED_SUFFIX
+                if chosen_distutils is not None:
+                    message += _deferred_suffix(chosen_distutils)
                 evidence = (_evidence(chosen_distutils),) if chosen_distutils is not None else ()
                 add(
                     Severity.WARNING

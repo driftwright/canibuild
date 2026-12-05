@@ -88,8 +88,10 @@ imports, and parses them with `ast`. It never runs code from a package.
 | `free-threading-limited-api` | free-threaded 3.13t or 3.14t: the build enables the limited C API (`py_limited_api` in `setup.cfg` or `setup.py`, or `Py_LIMITED_API` defined in a source file or `define_macros`), which [these builds reject](https://github.com/python/cpython/issues/111506) |
 
 An import inside a `try: ... except ImportError` is ignored. An import inside a function
-is reported as a warning, since it fails only if that code runs during the build. An
-import in a branch that a pip/uv build never takes is ignored too: a test on `sys.argv`
+or an `except` block is reported as a warning, since it fails only if that code runs
+during the build. cryptography 38.0.1, for example, imports `pkg_resources` only to
+print debug assistance after `setup()` fails. An import in a branch that a pip/uv
+build never takes is ignored too: a test on `sys.argv`
 for a command other than the ones setuptools' build backend runs (`egg_info`,
 `dist_info`, `bdist_wheel`, `sdist`, `editable_wheel`), directly or through a helper
 like pygame's `consume_arg("cython")`, or a check for a file the sdist doesn't contain

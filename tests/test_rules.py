@@ -387,6 +387,47 @@ def test_deferred_pkg_resources_is_a_warning(build_sdist: Builder) -> None:
     )
 
 
+def test_except_block_pkg_resources_is_a_warning(build_sdist: Builder) -> None:
+    """cryptography 38.0.1 imports pkg_resources only after setup() fails, for debug text."""
+
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\n"
+        "try:\n"
+        "    setup()\n"
+        "except:\n"
+        "    import pkg_resources\n"
+        "    raise\n",
+    )
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+    assert matches[0].build_constraint == "setuptools<82"
+    assert matches[0].evidence == ("setup.py:5: import pkg_resources",)
+    assert matches[0].message.endswith(
+        " (inside an except block; fails if that code runs during the build)"
+    )
+
+
+def test_named_except_block_pkg_resources_is_a_warning(build_sdist: Builder) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\n"
+        "try:\n"
+        "    setup()\n"
+        "except Exception:\n"
+        "    import pkg_resources\n",
+    )
+
+    matches = by_rule(result, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+    assert matches[0].message.endswith(
+        " (inside an except block; fails if that code runs during the build)"
+    )
+
+
 def test_uvloop_style_pkg_resources_is_ignored_when_c_is_shipped(build_sdist: Builder) -> None:
     setup_py = (
         "import os\nfrom setuptools import setup, Extension\n"
