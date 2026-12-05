@@ -384,8 +384,11 @@ def _check_pin(
             )
         )
     upgrade_to = None
-    if any(finding.severity.rank > Severity.INFO.rank for finding in findings):
+    if problems:
         upgrade_to = _upgrade(index, pin, target, sdist_is_clean)
+    elif other_abis:
+        # The sdist is fine; only a release with a wheel for the target helps.
+        upgrade_to = _upgrade(index, pin, target)
     return _PinResult(
         builds=1,
         findings=tuple(
