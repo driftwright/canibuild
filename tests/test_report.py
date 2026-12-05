@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from canibuild.model import Finding, Report, Severity
-from canibuild.report import render_text
+import json
+
+from canibuild.model import Finding, Report, Severity, Verification
+from canibuild.report import render_json, render_text
 
 
 def make(package: str, severity: Severity, rule: str, evidence: tuple[str, ...] = ()) -> Finding:
@@ -43,3 +45,61 @@ def test_notes_are_not_shown_as_locations() -> None:
     ]
 
     assert "  note: x is not pinned; checked 2.0" in render_text(report)
+
+
+def test_verification_and_fix_result_are_shown() -> None:
+    finding = make("bad", Severity.ERROR, "pkg-resources", ("setup.py:1: import pkg_resources",))
+    finding = Finding(
+        package=finding.package,
+        version=finding.version,
+        severity=finding.severity,
+        rule=finding.rule,
+        message=finding.message,
+        evidence=finding.evidence,
+        build_constraint="setuptools<82",
+        verification=Verification("confirmed", "No module named 'pkg_resources'", True),
+    )
+    report = Report(lockfile="uv.lock", target="t", findings=[finding])
+
+    text = render_text(report)
+
+    assert "  verified: confirmed (No module named 'pkg_resources')" in text
+    assert "  with setuptools<82 in the build: builds" in text
+    assert "1 confirmed by a real build" in text
+
+
+def test_text_says_when_the_fix_still_fails() -> None:
+    finding = Finding(
+        package="bad",
+        version="1.0",
+        severity=Severity.ERROR,
+        rule="pkg-resources",
+        message="m",
+        build_constraint="setuptools<82",
+        verification=Verification("confirmed", "boom", False),
+    )
+    report = Report(lockfile="uv.lock", target="t", findings=[finding])
+
+    assert "  with setuptools<82 in the build: still fails" in render_text(report)
+
+
+def test_json_has_verification() -> None:
+    verified = Finding(
+        package="bad",
+        version="1.0",
+        severity=Severity.ERROR,
+        rule="pkg-resources",
+        message="m",
+        verification=Verification("confirmed", "boom", True),
+    )
+    plain = make("other", Severity.ERROR, "pkg-resources")
+    report = Report(lockfile="uv.lock", target="t", findings=[verified, plain])
+
+    payload = json.loads(render_json(report))
+
+    assert payload["findings"][0]["verification"] == {
+        "status": "confirmed",
+        "detail": "boom",
+        "fix_builds": True,
+    }
+    assert payload["findings"][1]["verification"] is None

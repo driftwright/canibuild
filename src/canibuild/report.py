@@ -51,11 +51,22 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
     infos = [f for f in report.findings if f.severity is Severity.INFO]
     builds = report.builds_from_source
     checked = report.checked + builds
+    confirmed = sum(
+        1
+        for finding in report.findings
+        if finding.verification is not None and finding.verification.status == "confirmed"
+    )
+
+    summary = (
+        f"{checked} packages checked, {builds} build from source, "
+        f"{len(errors)} will fail, {len(warnings)} may fail"
+    )
+    if confirmed:
+        summary += f", {confirmed} confirmed by a real build"
 
     lines = [
         f"canibuild: {report.lockfile} for {report.target}",
-        f"{checked} packages checked, {builds} build from source, "
-        f"{len(errors)} will fail, {len(warnings)} may fail",
+        summary,
     ]
 
     if problems or (verbose and infos):
@@ -68,6 +79,12 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
         for evidence in finding.evidence:
             prefix = "at" if _LOCATION.match(evidence) else "note:"
             lines.append(f"  {prefix} {evidence}")
+        if finding.verification is not None:
+            verification = finding.verification
+            lines.append(f"  verified: {verification.status} ({verification.detail})")
+            if verification.fix_builds is not None and finding.build_constraint:
+                outcome = "builds" if verification.fix_builds else "still fails"
+                lines.append(f"  with {finding.build_constraint} in the build: {outcome}")
         for fix in finding.fixes:
             lines.append(f"  fix ({fix.tool}): {fix.summary}")
             for snippet_line in fix.snippet.splitlines():
@@ -129,6 +146,15 @@ def render_json(report: Report) -> str:
                 "evidence": list(finding.evidence),
                 "build_constraint": finding.build_constraint,
                 "missing_requirement": finding.missing_requirement,
+                "verification": (
+                    {
+                        "status": finding.verification.status,
+                        "detail": finding.verification.detail,
+                        "fix_builds": finding.verification.fix_builds,
+                    }
+                    if finding.verification is not None
+                    else None
+                ),
                 "fixes": [
                     {
                         "tool": fix.tool,
