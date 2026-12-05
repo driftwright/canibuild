@@ -1,0 +1,258 @@
+"""Tests for verifying findings with real builds."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from canibuild import verify as verify_module
+from canibuild.model import Finding, Report, Severity
+from canibuild.target import Target
+from canibuild.verify import RunResult, verify
+
+
+class FakeRunner:
+    def __init__(self, results: list[RunResult]) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[list[str], float, dict[str, str]]] = []
+
+    def __call__(self, argv: list[str], timeout: float, env: dict[str, str]) -> RunResult:
+        self.calls.append((argv, timeout, env))
+        return self.results.pop(0)
+
+
+def make_finding(
+    rule: str,
+    *,
+    package: str = "demo",
+    version: str = "1.0",
+    severity: Severity = Severity.ERROR,
+    message: str = "m",
+    build_constraint: str | None = None,
+) -> Finding:
+    return Finding(
+        package=package,
+        version=version,
+        severity=severity,
+        rule=rule,
+        message=message,
+        build_constraint=build_constraint,
+    )
+
+
+def sample(*findings: Finding) -> Report:
+    return Report(lockfile="uv.lock", target="t", findings=list(findings))
+
+
+def target() -> Target:
+    return Target.parse(python="3.12", platform="current")
+
+
+def install_calls(runner: FakeRunner) -> list[list[str]]:
+    return [argv for argv, _, _ in runner.calls if argv[1] == "pip"]
+
+
+def test_confirmed_pkg_resources_runs_the_fix_with_a_constraint() -> None:
+    runner = FakeRunner(
+        [
+            RunResult(0, ""),
+            RunResult(1, "No module named 'pkg_resources'"),
+            RunResult(0, "built"),
+        ]
+    )
+    report = sample(
+        make_finding("pkg-resources", build_constraint="setuptools<82"),
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv", timeout=30.0)
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "confirmed"
+    assert verification.detail == "No module named 'pkg_resources'"
+    assert verification.fix_builds is True
+
+    calls = install_calls(runner)
+    assert len(calls) == 2
+    assert "-b" not in calls[0]
+    assert "-b" in calls[1]
+    assert "--reinstall" in calls[1]
+    assert all("demo==1.0" in call for call in calls)
+    assert runner.calls[0][0][:2] == ["/usr/bin/uv", "venv"]
+    assert runner.calls[0][2] == {"UV_NO_CONFIG": "1"}
+
+
+def test_install_argv_has_the_expected_options() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, "No module named 'pkg_resources'")])
+    report = sample(make_finding("pkg-resources"))
+
+    verify(report, target(), runner=runner, uv="/usr/bin/uv", index_url="https://example/simple")
+
+    argv = install_calls(runner)[0]
+    assert "--no-binary" in argv
+    assert "demo" in argv
+    assert "--index-url" in argv
+    assert "https://example/simple" in argv
+    assert "--no-deps" in argv
+
+
+def test_refuted_when_the_build_succeeds() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, "installed")])
+    report = sample(make_finding("pkg-resources", build_constraint="setuptools<82"))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "refuted"
+    assert verification.detail == "built without errors"
+    assert verification.fix_builds is None
+    assert len(install_calls(runner)) == 1
+
+
+def test_fails_differently_reports_the_last_error_line() -> None:
+    runner = FakeRunner(
+        [RunResult(0, ""), RunResult(1, "some output\nERROR: something Error: other\nend")]
+    )
+    report = sample(make_finding("pkg-resources"))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails-differently"
+    assert verification.detail == "ERROR: something Error: other"
+
+
+def test_timeout_is_reported() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(None, "")])
+    report = sample(make_finding("pkg-resources"))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv", timeout=12.5)
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "timeout"
+    assert verification.detail == "no result after 12s"
+
+
+def test_missing_build_requires_uses_the_imported_module() -> None:
+    runner = FakeRunner(
+        [
+            RunResult(0, ""),
+            RunResult(1, "ModuleNotFoundError: No module named 'torch'"),
+        ]
+    )
+    report = sample(
+        make_finding(
+            "missing-build-requires",
+            message="setup.py imports torch, but the sdist doesn't list it",
+        )
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "confirmed"
+    assert verification.detail == "ModuleNotFoundError: No module named 'torch'"
+
+
+def test_missing_uv_skips_every_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(verify_module.shutil, "which", lambda name: None)
+    runner = FakeRunner([])
+    report = sample(make_finding("pkg-resources"))
+
+    result = verify(report, target(), runner=runner)
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "skipped"
+    assert verification.detail == "uv not found; install uv to verify builds"
+    assert runner.calls == []
+
+
+def test_foreign_platform_is_skipped_without_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(verify_module, "_current_platform", lambda: "linux-x86_64")
+    runner = FakeRunner([])
+    report = sample(make_finding("pkg-resources"))
+    foreign = Target.parse(python="3.12", platform="windows-amd64")
+
+    result = verify(report, foreign, runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "skipped"
+    assert verification.detail == "target platform windows-amd64 is not this machine"
+    assert runner.calls == []
+
+
+def test_two_findings_for_one_package_build_once() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, "No module named 'pkg_resources'")])
+    report = sample(
+        make_finding("pkg-resources"),
+        make_finding("setuptools-test-command"),
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    assert len(runner.calls) == 2
+    assert all(item.verification is not None for item in result.findings)
+
+
+def test_no_installable_file_is_left_untouched() -> None:
+    runner = FakeRunner([])
+    report = sample(make_finding("no-installable-file"))
+
+    result = verify(report, Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    assert result.findings[0].verification is None
+    assert runner.calls == []
+
+
+def test_not_checked_is_left_untouched() -> None:
+    runner = FakeRunner([])
+    report = sample(make_finding("not-checked", severity=Severity.WARNING))
+
+    result = verify(report, Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    assert result.findings[0].verification is None
+    assert runner.calls == []
+
+
+def test_venv_python_path_differs_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    venv = Path("/tmp/venv")
+
+    monkeypatch.setattr(verify_module.os, "name", "nt")
+    assert verify_module._venv_python(venv) == venv / "Scripts" / "python.exe"
+
+    monkeypatch.setattr(verify_module.os, "name", "posix")
+    assert verify_module._venv_python(venv) == venv / "bin" / "python"
+
+
+def test_progress_is_reported_per_build() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, "installed")])
+    messages: list[str] = []
+    report = sample(make_finding("pkg-resources", package="demo", version="2.0"))
+
+    verify(report, target(), runner=runner, uv="/usr/bin/uv", progress=messages.append)
+
+    assert messages == ["building demo 2.0 to verify..."]
+
+
+def test_runner_oserror_is_skipped() -> None:
+    def runner(argv: list[str], timeout: float, env: dict[str, str]) -> Any:
+        raise OSError("no uv")
+
+    report = sample(make_finding("pkg-resources"))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "skipped"
+    assert verification.detail == "no uv"
