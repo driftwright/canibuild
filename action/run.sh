@@ -27,6 +27,8 @@ args=(--fail-on "$CANIBUILD_FAIL_ON")
 [[ -n "$CANIBUILD_PLATFORM" ]] && args+=(--platform "$CANIBUILD_PLATFORM")
 for tool in $CANIBUILD_TOOL; do args+=(--tool "$tool"); done
 [[ "$CANIBUILD_VERIFY" == "true" ]] && args+=(--verify)
+[[ -n "${CANIBUILD_NO_BINARY:-}" ]] && args+=(--no-binary "$CANIBUILD_NO_BINARY")
+[[ -n "${CANIBUILD_NO_BUILD:-}" ]] && args+=(--no-build "$CANIBUILD_NO_BUILD")
 
 report="${RUNNER_TEMP:-/tmp}/canibuild-report.json"
 text="${RUNNER_TEMP:-/tmp}/canibuild-report.txt"

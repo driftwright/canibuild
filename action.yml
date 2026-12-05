@@ -26,6 +26,12 @@ inputs:
   tool:
     description: "Tools to write fixes for, separated by spaces: uv, uv-pip, pip, poetry or all."
     default: ""
+  no-binary:
+    description: "Packages to build from source even when a wheel exists (comma-separated, or :all:)."
+    default: ""
+  no-build:
+    description: "Packages that must install from a wheel (comma-separated, or :all:)."
+    default: ""
   verify:
     description: Build each flagged sdist in a throwaway environment to confirm the prediction.
     default: "false"
@@ -55,6 +61,8 @@ runs:
         CANIBUILD_FAIL_ON: ${{ inputs.fail-on }}
         CANIBUILD_TOOL: ${{ inputs.tool }}
         CANIBUILD_VERIFY: ${{ inputs.verify }}
+        CANIBUILD_NO_BINARY: ${{ inputs.no-binary }}
+        CANIBUILD_NO_BUILD: ${{ inputs.no-build }}
         CANIBUILD_VERSION: ${{ inputs.version }}
         CANIBUILD_ACTION_PATH: ${{ github.action_path }}
       run: "$CANIBUILD_ACTION_PATH/action/run.sh"
