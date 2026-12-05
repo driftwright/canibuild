@@ -83,11 +83,41 @@ imports, and parses them with `ast`. It never runs code from a package.
 | `distutils` | `setup.py` imports `distutils` on Python 3.12+ and setuptools isn't in the build |
 | `missing-build-requires` | `setup.py` imports a module at top level (such as `torch` or `numpy`) that the sdist doesn't declare in `build-system.requires`, so the isolated build can't import it |
 | `no-installable-file` | there is no wheel for the target and no sdist |
+| `c-api-removed` | Python 3.15+: a C or C++ source calls a function that [Python 3.15 removed](https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis), such as `PyWeakref_GetObject` or `Py_GetPrefix`, outside any version check |
+| `free-threading-limited-api` | free-threaded 3.13t or 3.14t: the build enables the limited C API (`py_limited_api` in `setup.cfg` or `setup.py`, or `Py_LIMITED_API` defined in a source file or `define_macros`), which [these builds reject](https://github.com/python/cpython/issues/111506) |
 
 An import inside a `try: ... except ImportError` is ignored. An import inside a function
 is reported as a warning, since it fails only if that code runs during the build.
 Packages that build from source with no known problem are listed as such, with a note
-when they compile native code.
+when they compile native code. When such a package has compiled wheels, just none for
+the target (say, wheels up to `cp313` but not `cp315` or `cp314t`), it is reported as a
+`no-wheel-for-python` warning, since the build is probably unexpected and needs a
+compiler; the fix names the first newer release with a matching wheel.
+
+### New Python versions and free-threaded builds
+
+Pass `--python 3.15` to check a new Python before its wheels are out, and
+`--python 3.14t` (or `cp314t`) for the free-threaded build. Wheel matching follows the
+interpreter: `abi3` wheels don't install on free-threaded 3.13t and 3.14t, and on 3.15t
+only `abi3t` wheels ([PEP 803](https://peps.python.org/pep-0803/)) do.
+
+Two checks read the C sources of packages that would be built:
+
+- `c-api-removed` looks for calls to the functions listed under "Removed C APIs" in
+  What's New in Python 3.15. With GCC 14+ or Clang 16+ the build fails with an implicit
+  declaration error; older compilers build a module that fails on import. Calls are
+  skipped when they sit inside an `#if` on `PY_VERSION_HEX`, `PY_MINOR_VERSION`,
+  `Py_LIMITED_API`, `PYPY_VERSION` or a Cython switch (or a macro defined from one of
+  those), when the package defines the name itself (a compat header), and under
+  `tests/`, `docs/` and `examples/`. Comments and strings are ignored.
+- `free-threading-limited-api` flags builds that turn on the limited API for 3.13t or
+  3.14t. CPython 3.13 and 3.14 stop the compile with `#error "The limited API is not
+  currently supported in the free-threaded build"`, and setuptools refuses
+  `py_limited_api` there. Settings behind a `Py_GIL_DISABLED` check are not reported.
+
+For example, `pygame==2.6.1` on 3.15 (it calls `PyWeakref_GetObject` in
+`src_c/surface.c`) and `pycryptodome==3.19.0` on 3.14t (`py-limited-api = cp35` in
+`setup.cfg`); `--verify` confirms both.
 
 ### Git, path and URL dependencies
 
@@ -239,7 +269,8 @@ canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
 - `LOCKFILE`: one or more of `uv.lock`, `pylock.toml` (or `pylock.NAME.toml`), or a requirements file.
   Requirements files may include other files with `-r`. Unpinned requirements are checked
   at the newest release that matches and supports the target Python.
-- `--python`: the target Python, such as `3.12`. Defaults to the running interpreter, or
+- `--python`: the target Python, such as `3.12`, `3.15`, or `3.14t` for a free-threaded
+  build. Defaults to the running interpreter, or
   to the oldest version a `uv.lock` or `pylock.toml` allows when the running one is outside
   its `requires-python`.
 - `--platform`: `linux-x86_64`, `linux-aarch64`, `musllinux-x86_64`, `musllinux-aarch64`,
@@ -300,7 +331,9 @@ network access to PyPI.
   (Mercurial, Subversion, Bazaar) are listed as not checked. Private git repositories work
   only if `git` can reach them without a prompt.
 - The checks are static. A `setup.py` that fails for a reason not in the table above, or
-  that needs a compiler or system library you don't have, isn't caught.
+  that needs a compiler or system library you don't have, isn't caught. The C checks only
+  cover the removed 3.15 functions and the limited-API conflict; other free-threading
+  problems (thread safety, `Py_mod_gil`) and C files over 512 KiB are not inspected.
 - Requirements files are not resolved: only the packages they list are checked, not their
   dependencies. Use a lockfile (`uv.lock`, `pylock.toml`, or `pip-compile` output) for the
   full tree.
