@@ -506,7 +506,7 @@ def _scan_file(
         if filename == "setup.py":
             raise
         return
-    collector = _Collector(filename, text, dead=dead_statements(tree, paths, files))
+    collector = _Collector(filename, text, dead=dead_statements(tree, paths, files, filename))
     collector.visit(tree)
     imports.extend(collector.imports)
     setup_calls.extend(collector.setup_calls)

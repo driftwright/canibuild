@@ -202,3 +202,85 @@ def test_helper_that_returns_true_outside_the_argv_check_is_not_trusted() -> Non
     )
 
     assert dead_lines(source, frozenset()) == []
+
+
+GEN = frozenset({"setup.py", "src/gen.c", "src/other.c", "build_tools/helper.py"})
+
+
+@pytest.mark.parametrize(
+    "prelude, exists",
+    [
+        (
+            "HERE = os.path.dirname(os.path.abspath(__file__))",
+            'os.path.exists(os.path.join(HERE, "src", "gen.c"))',
+        ),
+        (
+            "HERE = os.path.abspath(os.path.dirname(__file__))",
+            'os.path.isfile(os.path.join(HERE, "src/gen.c"))',
+        ),
+        (
+            "HERE = os.path.dirname(os.path.realpath(__file__))",
+            'os.path.isdir(os.path.join(HERE, "src"))',
+        ),
+        ("ROOT = Path(__file__).resolve().parent", '(ROOT / "src" / "gen.c").exists()'),
+        ("SRC = Path(__file__).parent / 'src'", "SRC.is_dir()"),
+        ("SRC = os.path.join(os.getcwd(), 'src')", 'os.path.exists(os.path.join(SRC, "gen.c"))'),
+    ],
+)
+def test_here_relative_paths_are_resolved(prelude: str, exists: str) -> None:
+    source = (
+        f"import glob, os, sys\nfrom pathlib import Path\n{prelude}\n"
+        f"if not {exists}:\n    import Cython\n"
+    )
+
+    assert dead_lines(source, GEN) == [5]
+    assert dead_lines(source, frozenset({"setup.py"})) == []
+
+
+def test_here_relative_glob_is_resolved() -> None:
+    source = (
+        "import glob, os\nHERE = os.path.dirname(__file__)\n"
+        'if not glob.glob(os.path.join(HERE, "src", "*.c")):\n    import Cython\n'
+    )
+
+    assert dead_lines(source, GEN) == [4]
+    assert dead_lines(source, frozenset({"setup.py", "src/a.pyx"})) == []
+
+
+def test_file_in_a_subdirectory_resolves_from_its_own_directory() -> None:
+    source = (
+        "import os\nHERE = os.path.dirname(__file__)\n"
+        'if not os.path.exists(os.path.join(HERE, "..", "src", "gen.c")):\n    import Cython\n'
+    )
+    tree = ast.parse(source)
+
+    dead = dead_statements(tree, GEN, {"build_tools/helper.py": source}, "build_tools/helper.py")
+
+    assert [node.lineno for node in ast.walk(tree) if id(node) in dead] == [4]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        'os.path.join(HERE, "..", "..", "gen.c")',  # outside the sdist
+        "os.path.join(HERE, name)",  # unknown part
+        'os.path.join(ELSEWHERE, "gen.c")',  # unknown base
+    ],
+)
+def test_unresolvable_paths_keep_the_branch(condition: str) -> None:
+    source = (
+        "import os\nHERE = os.path.dirname(__file__)\nname = input()\n"
+        f"if os.path.exists({condition}):\n    import Cython\n"
+    )
+
+    assert dead_lines(source, GEN) == []
+
+
+def test_base_reassigned_in_an_unknown_branch_is_unknown() -> None:
+    source = (
+        "import os\nHERE = os.path.dirname(__file__)\n"
+        'if os.environ.get("X"):\n    HERE = os.environ["X"]\n'
+        'if os.path.exists(os.path.join(HERE, "missing.c")):\n    import Cython\n'
+    )
+
+    assert dead_lines(source, GEN) == []

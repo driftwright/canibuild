@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import posixpath
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 
 from .sdist import SKIP_DIRECTORIES
 
@@ -53,6 +55,35 @@ _GLOB_CHARS = re.compile(r"[*?\[]")
 Value = bool | None
 
 
+@dataclass(frozen=True)
+class _Dir:
+    """A variable holding a path inside the sdist, such as HERE = dirname(__file__)."""
+
+    path: str  # relative to the sdist root; "" is the root
+
+
+Binding = bool | None | _Dir
+
+_DIRNAME = {"os.path.dirname", "path.dirname", "dirname"}
+_SAME_PATH = {
+    "os.path.abspath",
+    "os.path.realpath",
+    "os.path.normpath",
+    "path.abspath",
+    "path.realpath",
+    "path.normpath",
+    "abspath",
+    "realpath",
+    "normpath",
+    "str",
+    "os.fspath",
+}
+_JOIN = {"os.path.join", "path.join", "join"}
+_PATH_TYPES = {"Path", "pathlib.Path", "PurePath", "pathlib.PurePath"}
+_CWD = {"os.getcwd", "Path.cwd", "pathlib.Path.cwd"}
+_PATH_METHODS = {"exists", "is_file", "is_dir"}
+
+
 def _is_sys_argv(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.Attribute)
@@ -80,8 +111,8 @@ def _not(value: Value) -> Value:
     return None if value is None else not value
 
 
-def _merge(first: dict[str, Value], second: dict[str, Value]) -> dict[str, Value]:
-    merged: dict[str, Value] = {}
+def _merge(first: dict[str, Binding], second: dict[str, Binding]) -> dict[str, Binding]:
+    merged: dict[str, Binding] = {}
     for name in first.keys() | second.keys():
         a = first.get(name, None)
         b = second.get(name, None)
@@ -90,6 +121,19 @@ def _merge(first: dict[str, Value], second: dict[str, Value]) -> dict[str, Value
         else:
             merged[name] = None
     return merged
+
+
+def _normalise(path: str) -> str | None:
+    """Normalise a relative path; None if it is absolute or leaves the sdist."""
+    path = path.replace("\\", "/")
+    if path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+        return None
+    normal = posixpath.normpath(path) if path else "."
+    if normal == ".":
+        return ""
+    if normal == ".." or normal.startswith("../"):
+        return None
+    return normal
 
 
 def _assigned_names(nodes: Iterable[ast.AST]) -> set[str]:
@@ -103,9 +147,15 @@ def _assigned_names(nodes: Iterable[ast.AST]) -> set[str]:
 
 class _Reach:
     def __init__(
-        self, tree: ast.Module, paths: frozenset[str] | None, added: frozenset[str] | None
+        self,
+        tree: ast.Module,
+        paths: frozenset[str] | None,
+        added: frozenset[str] | None,
+        filename: str = "setup.py",
     ) -> None:
         self.paths = paths
+        # Where __file__ points, relative to the sdist root (the build's working directory).
+        self.filename = filename
         # Strings the package's code may add to sys.argv; None if it adds unknown ones.
         self.argv_known = added is not None
         self.added = added or frozenset()
@@ -146,20 +196,58 @@ class _Reach:
             return True
         return False
 
-    def _path(self, node: ast.AST) -> str | None:
+    def _location(self, node: ast.AST, env: Mapping[str, Binding]) -> str | None:
+        """The sdist-relative path an expression names, or None if unknown.
+
+        Relative strings are relative to the build's working directory, the sdist root;
+        __file__-based paths are relative to the file being read.
+        """
         text = _string(node)
         if text is not None:
-            return text
+            return _normalise(text)
+        if isinstance(node, ast.Name):
+            if node.id == "__file__":
+                return self.filename
+            bound = env.get(node.id)
+            return bound.path if isinstance(bound, _Dir) else None
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            inner = self._location(node.value, env)
+            return None if inner is None else _normalise(posixpath.dirname(inner))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return self._joined([node.left, node.right], env)
+        if not isinstance(node, ast.Call) or node.keywords:
+            return None
+        name = ast.unparse(node.func)
+        if name in _CWD and not node.args:
+            return ""
+        if name in _PATH_TYPES:
+            if not node.args:
+                return ""
+            return self._joined(node.args, env)
+        if name in _JOIN and node.args:
+            return self._joined(node.args, env)
+        if name in _DIRNAME and len(node.args) == 1:
+            inner = self._location(node.args[0], env)
+            return None if inner is None else _normalise(posixpath.dirname(inner))
+        if name in _SAME_PATH and len(node.args) == 1:
+            return self._location(node.args[0], env)
         if (
-            isinstance(node, ast.Call)
-            and ast.unparse(node.func) in {"os.path.join", "path.join", "join"}
-            and node.args
-            and not node.keywords
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"resolve", "absolute"}
+            and not node.args
         ):
-            parts = [_string(argument) for argument in node.args]
-            if all(part is not None for part in parts):
-                return "/".join(part for part in parts if part is not None)
+            return self._location(node.func.value, env)
         return None
+
+    def _joined(self, parts: list[ast.expr], env: Mapping[str, Binding]) -> str | None:
+        # Literal parts are joined as written, so "HERE/../src" can resolve.
+        locations = [
+            _string(part) if _string(part) is not None else self._location(part, env)
+            for part in parts
+        ]
+        if any(location is None for location in locations):
+            return None
+        return _normalise("/".join(location for location in locations if location))
 
     def _membership(self, node: ast.Compare) -> Value:
         if len(node.ops) != 1:
@@ -215,7 +303,7 @@ class _Reach:
             return None
         return self._argv_has(values)
 
-    def _call(self, node: ast.Call) -> Value:
+    def _call(self, node: ast.Call, env: Mapping[str, Binding]) -> Value:
         name = ast.unparse(node.func)
         if name == "any":
             return self._any_over_argv(node)
@@ -230,10 +318,19 @@ class _Reach:
         }:
             if len(node.args) != 1 or node.keywords:
                 return None
-            pattern = self._path(node.args[0])
+            pattern = self._location(node.args[0], env)
             if pattern is None:
                 return None
             return self._exists(pattern)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in _PATH_METHODS
+            and not node.args
+            and not node.keywords
+        ):
+            # Path(__file__).parent / "gen.c" .exists()
+            location = self._location(node.func.value, env)
+            return None if location is None else self._exists(location)
         if isinstance(node.func, ast.Name) and node.func.id in self.argv_checks:
             index = self.argv_checks[node.func.id]
             if len(node.args) > index and not node.keywords:
@@ -242,13 +339,14 @@ class _Reach:
                     return self._argv_has([value])
         return None
 
-    def value(self, node: ast.AST, env: Mapping[str, Value]) -> Value:
+    def value(self, node: ast.AST, env: Mapping[str, Binding]) -> Value:
         if isinstance(node, ast.Constant):
             return bool(node.value)
         if isinstance(node, ast.Name):
             if node.id in self.volatile:
                 return None
-            return env.get(node.id)
+            bound = env.get(node.id)
+            return True if isinstance(bound, _Dir) else bound
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return _not(self.value(node.operand, env))
         if isinstance(node, ast.BoolOp):
@@ -263,7 +361,7 @@ class _Reach:
         if isinstance(node, ast.Compare):
             return self._membership(node)
         if isinstance(node, ast.Call):
-            return self._call(node)
+            return self._call(node, env)
         return None
 
     # -- statements -----------------------------------------------------------
@@ -309,13 +407,13 @@ class _Reach:
         for statement in statements:
             self.dead.add(id(statement))
 
-    def walk(self, statements: list[ast.stmt], env: dict[str, Value]) -> dict[str, Value]:
+    def walk(self, statements: list[ast.stmt], env: dict[str, Binding]) -> dict[str, Binding]:
         env = dict(env)
         for statement in statements:
             env = self.statement(statement, env)
         return env
 
-    def statement(self, node: ast.stmt, env: dict[str, Value]) -> dict[str, Value]:
+    def statement(self, node: ast.stmt, env: dict[str, Binding]) -> dict[str, Binding]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self.argv_checks.pop(node.name, None)
             if isinstance(node, ast.FunctionDef):
@@ -327,7 +425,11 @@ class _Reach:
             return env
         if isinstance(node, ast.Assign):
             env = dict(env)
-            value = self.value(node.value, env)
+            value: Binding = self.value(node.value, env)
+            if not isinstance(node.value, ast.Constant):
+                location = self._location(node.value, env)
+                if location is not None:
+                    value = _Dir(location)
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     env[target.id] = value
@@ -425,8 +527,9 @@ def dead_statements(
     tree: ast.Module,
     paths: frozenset[str] | None,
     sources: Mapping[str, str],
+    filename: str = "setup.py",
 ) -> set[int]:
     """Return ids of module-level statements a normal build never runs."""
-    reach = _Reach(tree, paths, _argv_additions(sources))
+    reach = _Reach(tree, paths, _argv_additions(sources), filename)
     reach.walk(tree.body, {})
     return reach.dead
