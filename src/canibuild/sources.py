@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .model import DirectSource, Pin
@@ -22,7 +21,7 @@ class SourceError(Exception):
     """A direct source could not be fetched or read."""
 
 
-GitRunner = Callable[[list[str], Path], None]
+GitRunner = Callable[[list[str], Path], str]
 
 
 def _default_git(argv: list[str], cwd: Path) -> str:
@@ -77,7 +76,7 @@ def fetch_git(
 ) -> str:
     """Check out a git revision into dest and return the commit."""
 
-    runner: Callable[[list[str], Path], Any] = run if run is not None else _default_git
+    runner: GitRunner = run if run is not None else _default_git
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     hooks = Path(tempfile.mkdtemp(prefix="canibuild-hooks-"))
@@ -139,7 +138,7 @@ def fetch_git(
             dest,
         )
         output = runner(["git", "-C", str(dest), "rev-parse", "HEAD"], dest)
-        if isinstance(output, str) and output.strip():
+        if output.strip():
             return output.strip().splitlines()[-1]
         return revision or "HEAD"
     finally:
@@ -169,7 +168,8 @@ class Sources:
         if direct.kind == "git":
             return self._git_info(direct)
         if direct.kind == "path":
-            return self._path_info(direct)
+            base = Path(pin.lockfile).resolve().parent if pin.lockfile else self._base
+            return self._path_info(direct, base)
         if direct.kind == "url":
             return self._url_info(direct, pin.name)
         raise SourceError(f"unknown source kind: {direct.kind}")
@@ -177,34 +177,41 @@ class Sources:
     def _git_info(self, direct: DirectSource) -> tuple[SdistInfo | None, str | None]:
         url = direct.location
         revision = direct.revision
-        cacheable = _is_full_commit(revision) and self._cache_dir is not None
-        temporary: Path | None = None
-        if cacheable:
-            assert revision is not None and self._cache_dir is not None
+        cache: Path | None = None
+        if _is_full_commit(revision) and self._cache_dir is not None:
             key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-            dest = self._cache_dir / "git" / f"{key}-{revision}"
-            if dest.exists():
-                info = inspect_tree(_subdirectory(dest, direct.subdirectory))
+            cache = self._cache_dir / "git" / f"{key}-{revision}"
+            if cache.is_dir():
+                info = inspect_tree(_subdirectory(cache, direct.subdirectory))
                 info.commit = revision
                 return info, None
-            dest.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            temporary = Path(tempfile.mkdtemp(prefix="canibuild-git-"))
-            dest = temporary / "repo"
+            cache.parent.mkdir(parents=True, exist_ok=True)
 
+        # Check out into a temporary directory, so a failed fetch never leaves a
+        # half-filled cache entry behind.
+        temporary = Path(
+            tempfile.mkdtemp(
+                prefix="canibuild-git-", dir=str(cache.parent) if cache is not None else None
+            )
+        )
         try:
+            dest = temporary / "repo"
             commit = fetch_git(url, revision, dest, run=self._git)
             info = inspect_tree(_subdirectory(dest, direct.subdirectory))
             info.commit = commit
+            if cache is not None:
+                try:
+                    os.replace(dest, cache)
+                except OSError:
+                    pass  # another thread stored the same commit first
             return info, None
         finally:
-            if temporary is not None:
-                shutil.rmtree(temporary, ignore_errors=True)
+            shutil.rmtree(temporary, ignore_errors=True)
 
-    def _path_info(self, direct: DirectSource) -> tuple[SdistInfo | None, str | None]:
+    def _path_info(self, direct: DirectSource, base: Path) -> tuple[SdistInfo | None, str | None]:
         path = Path(direct.location)
         if not path.is_absolute():
-            path = self._base / path
+            path = base / path
         path = path.resolve()
         if not path.exists():
             raise SourceError(f"path not found: {path}")
