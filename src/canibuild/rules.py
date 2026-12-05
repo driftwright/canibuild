@@ -444,6 +444,36 @@ def _local_file(module: str, files: dict[str, str]) -> str | None:
     return None
 
 
+def _sys_path_dirs(setup_py: str | None, files: dict[str, str]) -> list[str]:
+    """Directories of the sdist that setup.py puts on sys.path.
+
+    psutil, for example, runs sys.path.insert(0, os.path.join(HERE, "psutil")) and then
+    imports _common. Only string literals naming a directory in the sdist count.
+    """
+    if setup_py is None:
+        return []
+    try:
+        tree = ast.parse(setup_py)
+    except SyntaxError:
+        return []
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"insert", "append"}
+            and ast.unparse(node.func.value) == "sys.path"
+        ):
+            continue
+        for argument in ast.walk(node):
+            if not (isinstance(argument, ast.Constant) and isinstance(argument.value, str)):
+                continue
+            directory = argument.value.strip("/").replace("\\", "/")
+            if directory and any(path.startswith(directory + "/") for path in files):
+                found.append(directory)
+    return found
+
+
 def _is_local(module: str, files: dict[str, str]) -> bool:
     return (
         _local_file(module, files) is not None
@@ -770,6 +800,7 @@ def analyze(
             )
 
         provided = _provided_names(env.requires)
+        path_dirs = _sys_path_dirs(info.setup_py, info.files)
         reported_modules: set[str] = set()
         for item in imports:
             if item.guarded or item.deferred or item.file != "setup.py":
@@ -780,7 +811,15 @@ def analyze(
                 continue
             if top in sys.stdlib_module_names or top in EXCLUDED_MODULES:
                 continue
-            if _is_local(top, info.files) or _provides(top, provided):
+            if (
+                _is_local(top, info.files)
+                or any(
+                    f"{directory}/{top}.py" in info.files
+                    or f"{directory}/{top}/__init__.py" in info.files
+                    for directory in path_dirs
+                )
+                or _provides(top, provided)
+            ):
                 continue
             if (
                 top in SETUPTOOLS_VENDORED

@@ -254,6 +254,22 @@ def test_deferred_import_is_ignored_for_missing_requires(build_sdist: Builder) -
     assert not by_rule(result, "missing-build-requires")
 
 
+def test_module_from_a_directory_setup_py_adds_to_sys_path_is_local(
+    build_sdist: Builder,
+) -> None:
+    # psutil's setup.py does this to import psutil/_common.py.
+    setup_py = (
+        "import os, sys\nHERE = os.path.dirname(__file__)\n"
+        'sys.path.insert(0, os.path.join(HERE, "psutil"))\n'
+        "from _common import LINUX\nimport _missing\n"
+    )
+    result = findings(build_sdist, setup_py, extra={"psutil/_common.py": "LINUX = True\n"})
+
+    assert [item.message.split(",")[0] for item in by_rule(result, "missing-build-requires")] == [
+        "setup.py imports _missing"
+    ]
+
+
 def test_class_body_import_is_ignored_for_missing_requires(build_sdist: Builder) -> None:
     result = findings(build_sdist, "class Build:\n    import numpy\n")
 
