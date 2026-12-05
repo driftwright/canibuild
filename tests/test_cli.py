@@ -12,7 +12,7 @@ import pytest
 
 from canibuild import __version__, cli
 from canibuild.lockfiles import LockfileError
-from canibuild.model import Finding, Report, Severity, Verification
+from canibuild.model import BuildPolicy, Finding, Report, Severity, Verification
 from canibuild.target import Target
 
 
@@ -144,7 +144,72 @@ def test_tool_all_is_expanded(
     assert calls["kwargs"] == {
         "tools": ("uv", "uv pip", "pip", "poetry"),
         "jobs": 8,
+        "policy": BuildPolicy(),
     }
+
+
+def test_build_policy_flags_merge_with_the_file_policy(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    calls = install_check(monkeypatch, report(tmp_path))
+    file_policy = BuildPolicy(
+        no_build=frozenset({"numpy"}),
+        origins=("pyproject.toml [tool.uv]",),
+    )
+    monkeypatch.setattr(cli.lockfiles, "build_policy", lambda path: file_policy)
+
+    assert (
+        cli.main(
+            [
+                "--no-binary",
+                "foo,Bar",
+                "--no-binary",
+                "baz",
+                "--no-build",
+                ":all:",
+                str(lockfile),
+            ]
+        )
+        == 0
+    )
+
+    policy = calls["kwargs"]["policy"]  # type: ignore[index]
+    assert isinstance(policy, BuildPolicy)
+    assert policy.no_binary == frozenset({"foo", "bar", "baz"})
+    assert policy.no_build_all is True
+    assert policy.no_build == frozenset({"numpy"})
+    assert policy.origins == (
+        "pyproject.toml [tool.uv]",
+        "--no-binary",
+        "--no-build",
+    )
+
+
+def test_no_binary_all_flag(
+    monkeypatch: pytest.MonkeyPatch, lockfile: Path, tmp_path: Path
+) -> None:
+    calls = install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main(["--no-binary", ":all:", str(lockfile)]) == 0
+
+    policy = calls["kwargs"]["policy"]  # type: ignore[index]
+    assert isinstance(policy, BuildPolicy)
+    assert policy.no_binary_all is True
+    assert policy.origins == ("--no-binary",)
+
+
+def test_build_policy_error_exits_two(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(path: Path) -> BuildPolicy:
+        raise LockfileError("bad build settings")
+
+    monkeypatch.setattr(cli.lockfiles, "build_policy", fail)
+
+    assert cli.main([str(lockfile)]) == 2
+    assert "bad build settings" in capsys.readouterr().err
 
 
 def test_bad_platform_exits_two(

@@ -125,12 +125,14 @@ class BuildPolicy:
     def describe(self) -> str | None:
         """Return a short human-readable summary, or None when nothing is set."""
         parts: list[str] = []
-        binary = ([":all:"] if self.no_binary_all else []) + sorted(self.no_binary)
-        if binary:
-            parts.append("no-binary: " + ", ".join(binary))
-        build = ([":all:"] if self.no_build_all else []) + sorted(self.no_build)
-        if build:
-            parts.append("no-build: " + ", ".join(build))
+        if self.no_binary_all:
+            parts.append("no-binary: :all:")
+        elif self.no_binary:
+            parts.append("no-binary: " + ", ".join(sorted(self.no_binary)))
+        if self.no_build_all:
+            parts.append("no-build: :all:")
+        elif self.no_build:
+            parts.append("no-build: " + ", ".join(sorted(self.no_build)))
         if not parts:
             return None
         text = "; ".join(parts)

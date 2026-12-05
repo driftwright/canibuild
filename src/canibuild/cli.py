@@ -8,10 +8,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.utils import canonicalize_name
 
 from . import __version__, lockfiles
 from .check import check
-from .model import Report, Severity
+from .model import BuildPolicy, Report, Severity
 from .pypi import Index, default_cache_dir
 from .report import render_json, render_text
 from .target import Target
@@ -41,6 +42,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--jobs", type=int, default=8, metavar="N")
     parser.add_argument(
+        "--no-binary",
+        action="append",
+        metavar="PKGS",
+        help="force these packages to build from source (comma-separated names or :all:)",
+    )
+    parser.add_argument(
+        "--no-build",
+        action="append",
+        metavar="PKGS",
+        help="forbid building these packages (comma-separated names or :all:)",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help=(
@@ -69,6 +82,60 @@ def _tools(values: Sequence[str] | None) -> tuple[str, ...] | None:
             if name not in result:
                 result.append(name)
     return tuple(result)
+
+
+def _cli_policy(no_binary: Sequence[str] | None, no_build: Sequence[str] | None) -> BuildPolicy:
+    """Build the policy requested by repeated --no-binary / --no-build flags."""
+    binary_all = False
+    binary: set[str] = set()
+    build_all = False
+    build: set[str] = set()
+
+    def apply(option: str, value: str) -> None:
+        nonlocal binary_all, build_all
+        for item in value.split(","):
+            name = item.strip()
+            if not name:
+                continue
+            lowered = name.lower()
+            if option == "--no-binary":
+                if lowered == ":all:":
+                    binary_all = True
+                elif lowered == ":none:":
+                    binary_all = False
+                    binary.clear()
+                else:
+                    key = str(canonicalize_name(name))
+                    binary.add(key)
+                    build.discard(key)
+            else:
+                if lowered == ":all:":
+                    build_all = True
+                elif lowered == ":none:":
+                    build_all = False
+                    build.clear()
+                else:
+                    key = str(canonicalize_name(name))
+                    build.add(key)
+                    binary.discard(key)
+
+    for value in no_binary or ():
+        apply("--no-binary", value)
+    for value in no_build or ():
+        apply("--no-build", value)
+
+    origins: list[str] = []
+    if no_binary:
+        origins.append("--no-binary")
+    if no_build:
+        origins.append("--no-build")
+    return BuildPolicy(
+        no_binary_all=binary_all,
+        no_binary=frozenset(binary),
+        no_build_all=build_all,
+        no_build=frozenset(build),
+        origins=tuple(origins),
+    )
 
 
 def _failed(report: Report, fail_on: str) -> bool:
@@ -151,6 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(f"canibuild: {exc}", file=sys.stderr)
         return 2
+    cli_policy = _cli_policy(args.no_binary, args.no_build)
 
     if args.no_cache:
         cache_dir = None
@@ -167,8 +235,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"canibuild: {path}: no such file", file=sys.stderr)
             return 2
         try:
+            policy = lockfiles.build_policy(path).merge(cli_policy)
             target = _within_requires_python(path, base_target, explicit=args.python is not None)
-            report = check(path, target, index, tools=_tools(args.tool), jobs=args.jobs)
+            report = check(
+                path,
+                target,
+                index,
+                tools=_tools(args.tool),
+                jobs=args.jobs,
+                policy=policy,
+            )
         except lockfiles.LockfileError as exc:
             print(f"canibuild: {exc}", file=sys.stderr)
             return 2
