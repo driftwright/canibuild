@@ -24,7 +24,7 @@ at `904dc66`), whose `uv sync` broke on `flatdict` 4.0.1:
 ```console
 $ canibuild check uv.lock --python 3.12 --platform linux-x86_64
 canibuild: uv.lock for CPython 3.12 on linux-x86_64
-81 packages checked, 1 build from source, 1 will fail, 0 may fail
+81 packages checked, 1 builds from source, 1 will fail, 0 may fail
 
 SEVERITY  PACKAGE   VERSION  RULE           PROBLEM
 ERROR     flatdict  4.0.1    pkg-resources  setup.py imports pkg_resources, which setuptools 82 removed; a fresh build gets setuptools 84.2.1

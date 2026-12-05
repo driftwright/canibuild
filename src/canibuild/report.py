@@ -58,7 +58,8 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
     )
 
     summary = (
-        f"{checked} packages checked, {builds} build from source, "
+        f"{checked} {'package' if checked == 1 else 'packages'} checked, "
+        f"{builds} {'builds' if builds == 1 else 'build'} from source, "
         f"{len(errors)} will fail, {len(warnings)} may fail"
     )
     if confirmed:
