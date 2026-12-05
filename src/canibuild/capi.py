@@ -162,6 +162,7 @@ def _strip_comments_and_strings(text: str) -> str:
 def _lines_with_guards(text: str) -> list[tuple[int, str, tuple[str, ...]]]:
     """Return each line with the preprocessor conditions enclosing it."""
     stack: list[str] = []
+    rejected: list[list[str]] = []
     result: list[tuple[int, str, tuple[str, ...]]] = []
     for lineno, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
@@ -170,12 +171,19 @@ def _lines_with_guards(text: str) -> list[tuple[int, str, tuple[str, ...]]]:
         condition = directive[len(keyword) :].strip() if keyword else ""
         if keyword in {"if", "ifdef", "ifndef"}:
             stack.append(f"{keyword} {condition}")
+            rejected.append([f"{keyword} {condition}" if keyword != "if" else condition])
         elif keyword == "elif" and stack:
-            stack[-1] += " " + condition
+            parts = [f"not ({prev})" for prev in rejected[-1]] + [f"({condition})"]
+            stack[-1] = "elif " + " and ".join(parts)
+            rejected[-1].append(condition)
         elif keyword == "else" and stack:
-            stack[-1] += " #else"
+            if rejected[-1]:
+                stack[-1] = "else " + " and ".join(f"not ({prev})" for prev in rejected[-1])
+            else:
+                stack[-1] += " #else"
         elif keyword == "endif" and stack:
             stack.pop()
+            rejected.pop()
         result.append((lineno, stripped, tuple(stack)))
     return result
 
@@ -186,7 +194,12 @@ def _is_guarded(guards: tuple[str, ...], words: tuple[str, ...]) -> bool:
 
 # PY_VERSION_HEX is (major << 24) | (minor << 16) | (micro << 8) | release.
 # A (3, 13) target covers every 3.13 build: [0x030D0000, 0x030E0000).
-_HEX_COMPARE = re.compile(r"^(?:if|elif)\s+PY_VERSION_HEX\s*(==|!=|<=|>=|<|>)\s*(0x[0-9a-fA-F]+)$")
+_HEX_COMPARE = re.compile(r"^PY_VERSION_HEX\s*(==|!=|<=|>=|<|>)\s*(0x[0-9a-fA-F]+)$")
+_INT_COMPARE = re.compile(r"^(PY_MAJOR_VERSION|PY_MINOR_VERSION)\s*(==|!=|<=|>=|<|>)\s*(\d+)$")
+_AND_SPLIT = re.compile(r"\s+and\s+")
+_C_AND_SPLIT = re.compile(r"\s*&&\s*|\s+and\s+")
+_OR_MARKERS = re.compile(r"\|\||\bor\b")
+_BRANCH_PREFIX = re.compile(r"^(?:if|elif|else|ifdef|ifndef)\s+")
 
 
 def _hex_minor_range(python: tuple[int, int]) -> tuple[int, int]:
@@ -240,20 +253,108 @@ def _cmp_on_range(op: str, bound: int, start: int, end: int) -> bool | None:
     return None
 
 
-def _version_hex_holds(guard: str, python: tuple[int, int]) -> bool | None:
-    """True if this ``#if PY_VERSION_HEX`` branch is taken on every build of ``python``."""
+def _cmp_int(op: str, actual: int, bound: int) -> bool | None:
+    if op == ">=":
+        return actual >= bound
+    if op == ">":
+        return actual > bound
+    if op == "<":
+        return actual < bound
+    if op == "<=":
+        return actual <= bound
+    if op == "==":
+        return actual == bound
+    if op == "!=":
+        return actual != bound
+    return None
+
+
+def _unwrap_parens(text: str) -> str:
+    text = text.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        balanced = True
+        for index, char in enumerate(text):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0 and index != len(text) - 1:
+                    balanced = False
+                    break
+        if not balanced or depth != 0:
+            break
+        text = text[1:-1].strip()
+    return text
+
+
+def _simple_compare(expr: str, python: tuple[int, int]) -> bool | None:
+    expr = _unwrap_parens(expr)
+    match = _HEX_COMPARE.fullmatch(expr)
+    if match is not None:
+        start, end = _hex_minor_range(python)
+        return _cmp_on_range(match.group(1), int(match.group(2), 16), start, end)
+    match = _INT_COMPARE.fullmatch(expr)
+    if match is not None:
+        actual = python[0] if match.group(1) == "PY_MAJOR_VERSION" else python[1]
+        return _cmp_int(match.group(2), actual, int(match.group(3)))
+    return None
+
+
+def _condition_holds(expr: str, python: tuple[int, int]) -> bool | None:
+    expr = _unwrap_parens(expr)
+    if _OR_MARKERS.search(expr):
+        return None
+    parts = [_unwrap_parens(part) for part in _C_AND_SPLIT.split(expr) if part.strip()]
+    if not parts:
+        return None
+    results = [_simple_compare(part, python) for part in parts]
+    if any(result is False for result in results):
+        return False
+    if any(result is None for result in results):
+        return None
+    return True
+
+
+def _term_holds(term: str, python: tuple[int, int]) -> bool | None:
+    term = term.strip()
+    inverted = False
+    if term.startswith("not "):
+        inverted = True
+        term = term[4:].strip()
+    holds = _condition_holds(term, python)
+    if holds is None:
+        return None
+    return (not holds) if inverted else holds
+
+
+def _branch_holds(guard: str, python: tuple[int, int]) -> bool | None:
+    """True if this preprocessor branch is taken on every build of ``python``."""
     text = guard.strip()
     inverted = text.endswith("#else")
     if inverted:
         text = text[: -len("#else")].strip()
-    match = _HEX_COMPARE.fullmatch(text)
-    if match is None:
+    if text.startswith(("ifdef ", "ifndef ")):
         return None
-    start, end = _hex_minor_range(python)
-    holds = _cmp_on_range(match.group(1), int(match.group(2), 16), start, end)
+    text = _BRANCH_PREFIX.sub("", text, count=1).strip()
+    parts = [_unwrap_parens(part) for part in _AND_SPLIT.split(text) if part.strip()]
+    if not parts:
+        return None
+    results = [_term_holds(part, python) for part in parts]
+    if any(result is False for result in results):
+        holds = False
+    elif any(result is None for result in results):
+        holds = None
+    else:
+        holds = True
     if holds is None:
         return None
     return (not holds) if inverted else holds
+
+
+def _version_hex_holds(guard: str, python: tuple[int, int]) -> bool | None:
+    """True if this ``#if PY_VERSION_HEX`` branch is taken on every build of ``python``."""
+    return _branch_holds(guard, python)
 
 
 def _skip_version_or_other_guard(
@@ -261,13 +362,15 @@ def _skip_version_or_other_guard(
 ) -> bool:
     """True when the call should not be reported, because a guard hides it.
 
-    A simple ``#if PY_VERSION_HEX`` comparison is reported when it holds for
-    the whole target minor (for example ``>= 0x03080000`` on 3.13). Any other
-    version check, or one that cannot be decided, is left alone.
+    A simple ``#if`` / ``#elif`` / ``#else`` version comparison is reported when
+    it holds for the whole target minor (for example ``PY_VERSION_HEX >=
+    0x03080000`` or ``PY_MINOR_VERSION >= 8`` on 3.13). Any other version
+    check, or one that cannot be decided, is left alone.
     """
+    version_tokens = ("PY_VERSION_HEX", "PY_MINOR_VERSION", "PY_MAJOR_VERSION")
     for guard in guards:
-        if "PY_VERSION_HEX" in guard:
-            if _version_hex_holds(guard, python) is True:
+        if any(token in guard for token in version_tokens):
+            if _branch_holds(guard, python) is True:
                 continue
             return True
         if any(word in guard for word in words):

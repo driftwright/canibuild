@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `c-api-removed` now evaluates a simple `#elif` / `#else` chain of
+  `PY_VERSION_HEX` comparisons, and simple `PY_MAJOR_VERSION` /
+  `PY_MINOR_VERSION` comparisons, with the same whole-target-minor rule as
+  `#if PY_VERSION_HEX`. Unknown or mixed conditions are still left alone.
+
 ## 0.9.1 (2026-12-05)
 
 - `--verify` reports the backend's own error instead of uv's "Failed to build" or

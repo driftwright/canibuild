@@ -108,6 +108,105 @@ def test_version_hex_guard_that_varies_within_a_minor_is_not_flagged(
     assert removed(info, python=(3, 13)) == []
 
 
+def test_removed_api_in_a_live_elif_version_hex_branch_is_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = (
+        "#if PY_VERSION_HEX < 0x03080000\n"
+        "old();\n"
+        "#elif PY_VERSION_HEX >= 0x03080000\n"
+        "return _PyInterpreterState_Get();\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert len(removed(info, python=(3, 13))) == 1
+    assert len(removed(info, python=(3, 14))) == 1
+    assert removed(info, python=(3, 12)) == []
+
+
+def test_removed_api_in_a_dead_elif_version_hex_branch_is_not_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = (
+        "#if PY_VERSION_HEX < 0x03080000\n"
+        "old();\n"
+        "#elif PY_VERSION_HEX < 0x030D0000\n"
+        "_PyInterpreterState_Get();\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info, python=(3, 13)) == []
+    assert removed(info, python=(3, 15)) == []
+
+
+def test_removed_api_behind_a_live_minor_version_guard_is_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = "#if PY_MINOR_VERSION >= 8\n_PyInterpreterState_Get();\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    hits = removed(info, python=(3, 13))
+    assert len(hits) == 1
+    assert "_PyInterpreterState_Get" in hits[0].message
+    assert len(removed(info, python=(3, 14))) == 1
+    assert removed(info, python=(3, 12)) == []
+
+
+def test_removed_api_behind_a_dead_minor_version_guard_is_not_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = "#if PY_MINOR_VERSION < 13\n_PyInterpreterState_Get();\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info, python=(3, 13)) == []
+    assert removed(info, python=(3, 15)) == []
+
+
+def test_removed_api_in_else_of_a_dead_minor_version_guard_is_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = (
+        "#if PY_MINOR_VERSION < 8\n"
+        "old();\n"
+        "#else\n"
+        "_PyInterpreterState_Get();\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert len(removed(info, python=(3, 13))) == 1
+
+
+def test_removed_api_behind_major_and_minor_guard_is_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = (
+        "#if PY_MAJOR_VERSION == 3 && PY_MINOR_VERSION >= 8\n"
+        "_PyInterpreterState_Get();\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert len(removed(info, python=(3, 13))) == 1
+    assert removed(info, python=(3, 12)) == []
+
+
+def test_unknown_elif_condition_is_not_flagged(build_sdist: Builder) -> None:
+    source = (
+        "#if PY_VERSION_HEX < 0x03080000\n"
+        "old();\n"
+        "#elif defined(SOMETHING_CUSTOM)\n"
+        "_PyInterpreterState_Get();\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info, python=(3, 13)) == []
+    assert removed(info, python=(3, 15)) == []
+
+
 def test_removed_api_is_not_flagged_when_version_guarded(build_sdist: Builder) -> None:
     source = "#if PY_VERSION_HEX < 0x030F0000\nPyWeakref_GetObject(ref);\n#endif\n"
     info = make_info(build_sdist, {"src/ext.c": source})
