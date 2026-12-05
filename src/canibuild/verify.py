@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -238,6 +239,17 @@ def _install_argv(
     return argv
 
 
+# Results of fix builds, shared by groups that may run in parallel threads.
+# dict.get and dict.setdefault are atomic, which is all the sharing needs.
+FixCache = dict[tuple[str, str, str], tuple[bool, str]]
+
+
+def default_jobs() -> int:
+    """Parallel builds for --verify: half the CPUs, at most 4, as each build compiles."""
+
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
 def _try_fix(
     finding: Finding,
     verification: Verification,
@@ -248,7 +260,7 @@ def _try_fix(
     runner: Runner,
     timeout: float,
     env: dict[str, str],
-    fix_cache: dict[tuple[str, str, str], tuple[bool, str]],
+    fix_cache: FixCache,
 ) -> Verification:
     """Build once more with the finding's fix applied, and record whether it builds."""
 
@@ -269,21 +281,24 @@ def _try_fix(
         return verification
 
     key = (package, finding.version or "", description)
-    if key not in fix_cache:
+    cached = fix_cache.get(key)
+    if cached is None:
         path = workdir / name
         try:
             path.write_text(content, encoding="utf-8")
             fixed = runner(argv + ["--reinstall", *extra, str(path)], timeout, env)
         except OSError as exc:
-            fix_cache[key] = (False, str(exc))
+            cached = (False, str(exc))
         else:
             if fixed.returncode == 0:
-                fix_cache[key] = (True, "")
+                cached = (True, "")
             elif fixed.returncode is None:
-                fix_cache[key] = (False, f"no result after {int(timeout)}s")
+                cached = (False, f"no result after {int(timeout)}s")
             else:
-                fix_cache[key] = (False, _error_line(fixed.output))
-    builds, detail = fix_cache[key]
+                cached = (False, _error_line(fixed.output))
+        # Builds in other threads may race to the same fix; any result is right.
+        cached = fix_cache.setdefault(key, cached)
+    builds, detail = cached
     return replace(verification, fix_builds=builds, fix=description, fix_detail=detail)
 
 
@@ -298,12 +313,8 @@ def _verify_group(
     runner: Runner,
     timeout: float,
     index_url: str,
-    progress: Callable[[str], None] | None,
-    fix_cache: dict[tuple[str, str, str], tuple[bool, str]],
+    fix_cache: FixCache,
 ) -> list[Verification]:
-    if progress is not None:
-        progress(f"building {package} {version} to verify...")
-
     temporary = tempfile.mkdtemp()
     try:
         venv = Path(temporary) / "venv"
@@ -376,6 +387,7 @@ def verify(
     index_url: str = "https://pypi.org/simple",
     uv: str | None = None,
     progress: Callable[[str], None] | None = None,
+    jobs: int = 1,
 ) -> Report:
     """Build each flagged source distribution and record what really happened."""
 
@@ -416,10 +428,12 @@ def verify(
         key = (finding.package, finding.version or "", finding.source)
         groups.setdefault(key, []).append(index)
 
-    fix_cache: dict[tuple[str, str, str], tuple[bool, str]] = {}
-    for (package, version, source), indexes in groups.items():
-        verifications = _verify_group(
-            [findings[index] for index in indexes],
+    fix_cache: FixCache = {}
+
+    def build(key: tuple[str, str, str | None], group: list[Finding]) -> list[Verification]:
+        package, version, source = key
+        return _verify_group(
+            group,
             package=package,
             version=version,
             source=source,
@@ -428,14 +442,26 @@ def verify(
             runner=runner,
             timeout=timeout,
             index_url=index_url,
-            progress=progress,
             fix_cache=fix_cache,
         )
-        for index, verification in zip(indexes, verifications, strict=True):
-            finding = replace(findings[index], verification=verification)
-            if finding.rule in _BUILD_ONLY_RULES and verification.status == "fails":
-                # The source build really fails on the target: no longer just a warning.
-                finding = replace(finding, severity=Severity.ERROR)
-            findings[index] = finding
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        # Submitted and collected in the same order, so progress and results do not
+        # depend on which build finishes first.
+        futures = [
+            (key, pool.submit(build, key, [findings[index] for index in indexes]))
+            for key, indexes in groups.items()
+        ]
+        for key, future in futures:
+            if progress is not None:
+                progress(f"building {key[0]} {key[1]} to verify...")
+            verifications = future.result()
+            indexes = groups[key]
+            for index, verification in zip(indexes, verifications, strict=True):
+                finding = replace(findings[index], verification=verification)
+                if finding.rule in _BUILD_ONLY_RULES and verification.status == "fails":
+                    # The source build really fails on the target: no longer just a warning.
+                    finding = replace(finding, severity=Severity.ERROR)
+                findings[index] = finding
 
     return replace(report, findings=findings)

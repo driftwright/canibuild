@@ -14,6 +14,7 @@ from canibuild import __version__, cli
 from canibuild.lockfiles import LockfileError
 from canibuild.model import BuildPolicy, Finding, Report, Severity, Verification
 from canibuild.target import Target
+from canibuild.verify import default_jobs
 
 
 def sample(report: Report, *findings: Finding) -> Report:
@@ -343,6 +344,7 @@ def test_verify_calls_verify_and_prints_progress(
     assert cli.main(["--verify", str(lockfile)]) == 1
     assert calls["report"] is result
     assert calls["kwargs"]["timeout"] == 900.0  # type: ignore[index]
+    assert calls["kwargs"]["jobs"] == default_jobs()  # type: ignore[index]
     assert "canibuild: building demo 1.0 to verify..." in capsys.readouterr().err
 
 
@@ -393,3 +395,24 @@ def test_json_report_is_written_next_to_text_output(
     assert "SEVERITY" in capsys.readouterr().out
     payload = json.loads(out.read_text())
     assert [item["lockfile"] for item in payload] == [str(lockfile)]
+
+
+def test_verify_jobs_is_passed_on_and_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    install_check(monkeypatch, report(tmp_path))
+    jobs: list[object] = []
+
+    def fake_verify(report: Report, target: Target, **kwargs: object) -> Report:
+        jobs.append(kwargs["jobs"])
+        return report
+
+    monkeypatch.setattr(cli, "verify", fake_verify)
+
+    assert cli.main(["--verify", "--verify-jobs", "3", str(lockfile)]) == 0
+    assert jobs == [3]
+    assert cli.main(["--verify", "--verify-jobs", "0", str(lockfile)]) == 2
+    assert "--verify-jobs must be at least 1" in capsys.readouterr().err

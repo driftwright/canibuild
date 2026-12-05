@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -498,3 +500,64 @@ def test_c_api_removed_is_confirmed_by_the_symbol_in_the_output() -> None:
     verification = result.findings[0].verification
     assert verification is not None
     assert verification.status == "confirmed"
+
+
+class ConcurrentRunner:
+    """Installs block until `width` builds run at once; the first package is the slowest."""
+
+    def __init__(self, width: int) -> None:
+        self.barrier = threading.Barrier(width, timeout=10)
+        self.lock = threading.Lock()
+        self.installs: list[str] = []
+
+    def __call__(self, argv: list[str], timeout: float, env: dict[str, str]) -> RunResult:
+        if argv[1] != "pip":
+            return RunResult(0, "")
+        spec = argv[-1]
+        self.barrier.wait()
+        if spec.startswith("alpha=="):
+            time.sleep(0.2)
+        with self.lock:
+            self.installs.append(spec)
+        return RunResult(1, f"No module named 'pkg_resources' in {spec}")
+
+
+def test_builds_run_in_parallel_with_deterministic_results() -> None:
+    runner = ConcurrentRunner(width=2)
+    messages: list[str] = []
+    report = sample(
+        make_finding("pkg-resources", package="alpha"),
+        make_finding("pkg-resources", package="beta"),
+    )
+
+    result = verify(
+        report, target(), runner=runner, uv="/usr/bin/uv", progress=messages.append, jobs=2
+    )
+
+    # beta finished first, but progress and findings keep the report's order.
+    assert runner.installs == ["beta==1.0", "alpha==1.0"]
+    assert messages == ["building alpha 1.0 to verify...", "building beta 1.0 to verify..."]
+    details = [f.verification.detail for f in result.findings if f.verification is not None]
+    assert details == [
+        "No module named 'pkg_resources' in alpha==1.0",
+        "No module named 'pkg_resources' in beta==1.0",
+    ]
+
+
+def test_one_job_builds_one_at_a_time() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, ""), RunResult(0, ""), RunResult(0, "")])
+    report = sample(
+        make_finding("pkg-resources", package="alpha"),
+        make_finding("pkg-resources", package="beta"),
+    )
+
+    verify(report, target(), runner=runner, uv="/usr/bin/uv", jobs=1)
+
+    specs = [argv[-1] for argv in install_calls(runner)]
+    assert specs == ["alpha==1.0", "beta==1.0"]
+
+
+def test_default_jobs_is_half_the_cpus_capped_at_four(monkeypatch: pytest.MonkeyPatch) -> None:
+    for cpus, expected in [(None, 1), (1, 1), (2, 1), (4, 2), (8, 4), (64, 4)]:
+        monkeypatch.setattr(verify_module.os, "cpu_count", lambda cpus=cpus: cpus)
+        assert verify_module.default_jobs() == expected

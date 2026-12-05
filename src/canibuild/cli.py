@@ -16,7 +16,7 @@ from .model import BuildPolicy, Report, Severity
 from .pypi import Index, default_cache_dir
 from .report import render_json, render_text
 from .target import Target
-from .verify import verify
+from .verify import default_jobs, verify
 
 _TOOL_NAMES = {"uv": "uv", "uv-pip": "uv pip", "pip": "pip", "poetry": "poetry"}
 _ALL_TOOLS = ("uv", "uv pip", "pip", "poetry")
@@ -66,6 +66,13 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--verify-timeout", type=float, default=900.0, metavar="SECONDS")
+    parser.add_argument(
+        "--verify-jobs",
+        type=int,
+        default=default_jobs(),
+        metavar="N",
+        help=f"builds to run at once with --verify (default: {default_jobs()} on this machine)",
+    )
     parser.add_argument(
         "--json-report",
         metavar="PATH",
@@ -214,6 +221,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.jobs < 1:
         print("canibuild: --jobs must be at least 1", file=sys.stderr)
         return 2
+    if args.verify_jobs < 1:
+        print("canibuild: --verify-jobs must be at least 1", file=sys.stderr)
+        return 2
     if args.verify_timeout <= 0:
         print("canibuild: --verify-timeout must be greater than 0", file=sys.stderr)
         return 2
@@ -257,6 +267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report,
                 target,
                 timeout=args.verify_timeout,
+                jobs=args.verify_jobs,
                 progress=lambda message: print(f"canibuild: {message}", file=sys.stderr),
             )
         reports.append(report)
