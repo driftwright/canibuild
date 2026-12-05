@@ -703,3 +703,25 @@ def test_reports_for_another_platform_are_skipped_alone() -> None:
     assert here.findings[0].verification.status == "refuted"
     assert there.findings[0].verification is not None
     assert there.findings[0].verification.status == "skipped"
+
+
+def test_fails_detail_takes_an_exception_message_from_the_next_line() -> None:
+    log = (
+        'DEBUG   File "<string>", line 1042, in <module>\n'
+        "DEBUG RequiredDependencyException:\n"
+        "DEBUG\n"
+        "DEBUG The headers or library files could not be found for zlib,\n"
+        "error: Failed to build `pillow==11.0.0`\n"
+    )
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, log)])
+    report = sample(
+        make_finding("no-wheel-for-python", package="pillow", severity=Severity.WARNING)
+    )
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.detail == (
+        "RequiredDependencyException: The headers or library files could not be found for zlib,"
+    )

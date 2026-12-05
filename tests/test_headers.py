@@ -47,3 +47,58 @@ def test_hint_per_platform() -> None:
     assert header_hint(CLANG, "darwin") == "ffi.h is missing: brew install libffi"
     assert header_hint(GCC, "win32") == ""
     assert header_hint("fatal error: Python.h: No such file or directory", "linux") == ""
+
+
+PILLOW_SUMMARY = """\
+DEBUG --------------------------------------------------------------------
+DEBUG --- JPEG support available
+DEBUG *** LIBTIFF support not available
+DEBUG --- FREETYPE2 support available
+DEBUG *** LITTLECMS2 support not available
+DEBUG *** WEBP support not available
+DEBUG --- LIBAVIF support available
+"""
+
+
+def test_pillow_library_summary_names_the_missing_libraries() -> None:
+    assert header_hint(PILLOW_SUMMARY, "linux") == (
+        "lcms2 is missing: install liblcms2-dev (apt), lcms2-devel (dnf) or lcms2-dev (apk); "
+        "libwebp is missing: install libwebp-dev (apt), libwebp-devel (dnf) or libwebp-dev (apk)"
+    )
+    assert header_hint(PILLOW_SUMMARY, "darwin") == (
+        "lcms2 is missing: brew install little-cms2; libwebp is missing: brew install webp"
+    )
+
+
+def test_available_libraries_and_unmapped_ones_get_no_hint() -> None:
+    summary = "--- LITTLECMS2 support available\n*** LIBTIFF support not available\n"
+    assert header_hint(summary, "linux") == ""
+
+
+def test_pg_config_not_found() -> None:
+    output = "Error: pg_config executable not found.\n\npg_config is required to build psycopg2"
+    assert header_hint(output, "linux") == (
+        "pg_config is missing: install libpq-dev (apt), libpq-devel (dnf) or libpq-dev (apk)"
+    )
+    assert header_hint(output, "darwin") == (
+        "pg_config is missing: brew install libpq and put $(brew --prefix libpq)/bin on PATH"
+    )
+
+
+def test_header_and_library_hints_combine() -> None:
+    output = GCC + "\n*** LITTLECMS2 support not available\n"
+    assert header_hint(output, "darwin") == (
+        "yaml.h is missing: brew install libyaml; lcms2 is missing: brew install little-cms2"
+    )
+
+
+def test_pillow_required_dependency() -> None:
+    output = (
+        "RequiredDependencyException:\n\n"
+        "The headers or library files could not be found for jpeg,\n"
+        "a required dependency when compiling Pillow from source.\n"
+    )
+    assert header_hint(output, "linux") == (
+        "libjpeg is missing: install libjpeg-dev (apt), libjpeg-turbo-devel (dnf) "
+        "or libjpeg-turbo-dev (apk)"
+    )

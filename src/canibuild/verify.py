@@ -133,11 +133,18 @@ def _backend_lines(output: str) -> list[str]:
 
 def _first_error_line(output: str) -> str:
     """The first error the build printed, such as the compiler's, not uv's summary."""
-    for line in _backend_lines(output):
+    lines = _backend_lines(output)
+    for index, line in enumerate(lines):
         if _UV_WRAPPER.match(line):
             continue
-        if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*\w*Error\b", line):
-            return line.strip()[:200]
+        if re.search(r"\b(?:error|Error|ERROR)\b:|^\s*[\w.]*(?:Error|Exception)\b", line):
+            text = line.strip()
+            if text.endswith(":"):
+                # "RequiredDependencyException:" with the message on the next lines.
+                following = [rest.strip() for rest in lines[index + 1 : index + 6] if rest.strip()]
+                if following:
+                    text = f"{text} {following[0]}"
+            return text[:200]
     return _error_line(output)
 
 
