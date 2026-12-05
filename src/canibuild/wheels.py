@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import io
+import os
 import re
+import tempfile
 import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 from packaging.tags import Tag
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
@@ -137,19 +140,46 @@ def remote_names(url: str, timeout: float = 30.0) -> list[str]:
         return archive.namelist()
 
 
+def _cached_names(
+    cache_dir: Path | None, filename: str, url: str, names: Callable[[str], list[str]]
+) -> list[str]:
+    """A wheel's file names, kept in the cache: files on an index never change."""
+    if cache_dir is None or "/" in filename or filename.startswith("."):
+        return names(url)
+    path = cache_dir / "wheel-files" / f"{filename}.txt"
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        pass
+    found = names(url)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write("".join(f"{name}\n" for name in found))
+        os.replace(temporary, path)
+    except OSError:
+        pass  # A read-only cache only costs another fetch next time.
+    return found
+
+
 def index_reference(
     index: Index,
     target: Target,
     names: Callable[[str], list[str]] = remote_names,
 ) -> Reference:
-    """Look up the reference wheel of a release on ``index``, for --verify."""
+    """Look up the reference wheel of a release on ``index``, for --verify.
+
+    File lists are cached in the index's cache directory, when it has one.
+    """
 
     def reference(package: str, version: str) -> tuple[str, frozenset[str]] | None:
         try:
             wheel = pick_wheel(index.release_files(package, version), target)
             if wheel is None:
                 return None
-            return wheel.filename, extension_modules(names(wheel.url))
+            listed = _cached_names(index.cache_dir, wheel.filename, wheel.url, names)
+            return wheel.filename, extension_modules(listed)
         except (FetchError, OSError, zipfile.BadZipFile, ValueError):
             return None
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -85,8 +86,8 @@ def test_pick_wheel_skips_abi3_none_and_yanked() -> None:
 
 
 class FakeIndex(Index):
-    def __init__(self, files: list[FileInfo]) -> None:
-        super().__init__(fetch=lambda url: b"{}")
+    def __init__(self, files: list[FileInfo], cache_dir: Path | None = None) -> None:
+        super().__init__(fetch=lambda url: b"{}", cache_dir=cache_dir)
         self.files = files
 
     def release_files(self, name: str, version: str) -> list[FileInfo]:
@@ -124,3 +125,49 @@ def test_index_reference_gives_up_quietly(monkeypatch: pytest.MonkeyPatch) -> No
     target = Target.parse("3.15", "current")
     assert index_reference(FakeIndex(FILES), target, names)("pkg", "1.0") is None
     assert index_reference(FakeIndex(FILES[:2]), target, names)("pkg", "1.0") is None
+
+
+def test_wheel_file_lists_are_cached(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("canibuild.wheels._current_platform", lambda: "linux-x86_64")
+    urls: list[str] = []
+
+    def names(url: str) -> list[str]:
+        urls.append(url)
+        return ["pkg/__init__.py", "pkg/_speedups.cpython-313-x86_64-linux-gnu.so"]
+
+    target = Target.parse("3.15", "current")
+    first = index_reference(FakeIndex(FILES, tmp_path), target, names)("pkg", "1.0")
+    second = index_reference(FakeIndex(FILES, tmp_path), target, names)("pkg", "1.0")
+
+    assert first == second == (FILES[3].filename, frozenset({"pkg._speedups"}))
+    assert urls == [FILES[3].url]
+    assert (tmp_path / "wheel-files" / f"{FILES[3].filename}.txt").is_file()
+
+
+def test_without_a_cache_dir_every_lookup_fetches(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("canibuild.wheels._current_platform", lambda: "linux-x86_64")
+    urls: list[str] = []
+
+    def names(url: str) -> list[str]:
+        urls.append(url)
+        return []
+
+    reference = index_reference(FakeIndex(FILES), Target.parse("3.15", "current"), names)
+    reference("pkg", "1.0")
+    reference("pkg", "1.0")
+
+    assert len(urls) == 2
+
+
+def test_unwritable_cache_still_returns_the_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("canibuild.wheels._current_platform", lambda: "linux-x86_64")
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+
+    reference = index_reference(
+        FakeIndex(FILES, blocker), Target.parse("3.15", "current"), lambda url: ["a/_b.so"]
+    )
+
+    assert reference("pkg", "1.0") == (FILES[3].filename, frozenset({"a._b"}))
