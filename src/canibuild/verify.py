@@ -128,7 +128,7 @@ def _error_line(output: str) -> str:
 
 def _backend_lines(output: str) -> list[str]:
     """Output lines with uv's verbose "DEBUG " prefix removed."""
-    return [re.sub(r"^\s*DEBUG\s+", "", line) for line in output.splitlines()]
+    return [re.sub(r"^\s*DEBUG(?:\s+|$)", "", line) for line in output.splitlines()]
 
 
 def _first_error_line(output: str) -> str:
