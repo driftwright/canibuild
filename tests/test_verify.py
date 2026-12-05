@@ -11,7 +11,7 @@ import pytest
 
 from canibuild import verify as verify_module
 from canibuild.headers import header_hint
-from canibuild.model import Finding, Report, Severity
+from canibuild.model import Finding, Report, Severity, Verification
 from canibuild.target import Target
 from canibuild.verify import RunResult, verify
 
@@ -591,3 +591,70 @@ def test_successful_build_gets_no_hint() -> None:
     assert verification is not None
     assert verification.status == "refuted"
     assert verification.hint == ""
+
+
+WHEEL = "pkg-1.0-cp313-cp313-manylinux_2_17_x86_64.whl"
+
+
+def partial_build(
+    record: list[str], modules: list[str]
+) -> tuple[Verification, list[tuple[str, str]]]:
+    lookups: list[tuple[str, str]] = []
+
+    def reference(package: str, version: str) -> tuple[str, frozenset[str]]:
+        lookups.append((package, version))
+        return WHEEL, frozenset(modules)
+
+    runner = InstallingRunner([RunResult(0, ""), RunResult(0, "")], record)
+    finding = make_finding("no-wheel-for-python", package="pyyaml", severity=Severity.WARNING)
+    result = verify(
+        sample(finding), Target.current(), runner=runner, uv="/usr/bin/uv", reference=reference
+    )
+    verification = result.findings[0].verification
+    assert verification is not None
+    return verification, lookups
+
+
+def test_modules_missing_against_the_reference_wheel_are_reported() -> None:
+    verification, lookups = partial_build(
+        ["PIL/__init__.py", "PIL/_imaging.cpython-315-x86_64-linux-gnu.so"],
+        ["PIL._imaging", "PIL._imagingcms", "PIL._webp"],
+    )
+
+    assert lookups == [("pyyaml", "1.0")]
+    assert verification.status == "builds-without-extension"
+    assert verification.detail == (
+        f"missing 2 of the 3 compiled modules in {WHEEL}: PIL._imagingcms, PIL._webp"
+    )
+
+
+def test_all_reference_modules_installed_is_builds() -> None:
+    verification, _ = partial_build(
+        ["PIL/_imaging.cpython-315-x86_64-linux-gnu.so", "PIL/_webp.abi3.so"],
+        ["PIL._imaging", "PIL._webp"],
+    )
+
+    assert verification.status == "builds"
+
+
+def test_extra_installed_modules_do_not_matter() -> None:
+    verification, _ = partial_build(
+        ["a/_one.cpython-315-x86_64-linux-gnu.so", "a/_two.cpython-315-x86_64-linux-gnu.so"],
+        ["a._one"],
+    )
+
+    assert verification.status == "builds"
+
+
+def test_single_module_missing_against_the_reference_wheel() -> None:
+    verification, _ = partial_build(["yaml/__init__.py"], ["yaml._yaml"])
+
+    assert verification.status == "builds-without-extension"
+    assert verification.detail == f"installed without yaml._yaml, which {WHEEL} has"
+
+
+def test_reference_with_no_modules_falls_back_to_any_compiled_module() -> None:
+    verification, _ = partial_build(["yaml/__init__.py"], [])
+
+    assert verification.status == "builds-without-extension"
+    assert verification.detail.startswith("installed with no compiled modules")

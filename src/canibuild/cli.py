@@ -17,6 +17,7 @@ from .pypi import Index, default_cache_dir
 from .report import render_json, render_text
 from .target import Target
 from .verify import default_jobs, verify
+from .wheels import index_reference
 
 _TOOL_NAMES = {"uv": "uv", "uv-pip": "uv pip", "pip": "pip", "poetry": "poetry"}
 _ALL_TOOLS = ("uv", "uv pip", "pip", "poetry")
@@ -268,6 +269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 target,
                 timeout=args.verify_timeout,
                 jobs=args.verify_jobs,
+                reference=index_reference(index, target),
                 progress=lambda message: print(f"canibuild: {message}", file=sys.stderr),
             )
         reports.append(report)

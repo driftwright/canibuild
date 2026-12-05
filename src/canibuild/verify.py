@@ -16,6 +16,7 @@ from pathlib import Path
 from .headers import header_hint
 from .model import Finding, Report, Severity, Verification
 from .target import Target, _current_platform
+from .wheels import Reference, extension_modules
 
 _UV_ENV = {"UV_NO_CONFIG": "1"}
 _EXEMPT_RULES = {"no-installable-file", "no-build", "not-checked"}
@@ -32,7 +33,6 @@ _FALLBACK_MARKERS = re.compile(
     r"(?:be )?used",
     re.IGNORECASE,
 )
-_EXTENSION_SUFFIXES = (".so", ".pyd")
 # Results whose build log may name a missing system header worth a hint.
 _UNSUCCESSFUL = {"confirmed", "fails-differently", "fails", "builds-without-extension"}
 # uv's own summary lines, which come before the backend's output.
@@ -141,8 +141,8 @@ def _first_error_line(output: str) -> str:
     return _error_line(output)
 
 
-def _installed_compiled(venv: Path, package: str) -> bool | None:
-    """Whether the installed distribution has compiled modules, or None if not found.
+def _installed_modules(venv: Path, package: str) -> frozenset[str] | None:
+    """Extension modules the installed distribution has, or None if it wasn't found.
 
     Reads the RECORD file uv wrote into the environment's site-packages.
     """
@@ -155,8 +155,7 @@ def _installed_compiled(venv: Path, package: str) -> bool | None:
             record = (dist_info / "RECORD").read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
-        paths = [line.split(",", 1)[0] for line in record.splitlines()]
-        return any(path.lower().endswith(_EXTENSION_SUFFIXES) for path in paths)
+        return extension_modules(line.split(",", 1)[0] for line in record.splitlines())
     return None
 
 
@@ -173,23 +172,55 @@ def _skipped_extension(output: str) -> str:
 
 
 def _check_extension(
-    verification: Verification, result: RunResult, venv: Path, package: str
+    verification: Verification,
+    result: RunResult,
+    venv: Path,
+    package: str,
+    reference: tuple[str, frozenset[str]] | None,
 ) -> Verification:
-    """Turn "builds" into "builds-without-extension" when the compiled code is missing.
+    """Turn "builds" into "builds-without-extension" when compiled code is missing.
 
-    Only used for packages whose wheels for other Pythons are compiled, so a wheel
-    without any extension module means the build left it out.
+    With a reference wheel of the same release (``(filename, modules)``), any of its
+    extension modules the build didn't install counts. Without one, only a build with
+    no extension modules at all does: this runs for packages whose wheels for other
+    Pythons are compiled, so that means the build left them out.
     """
     if verification.status != "builds":
         return verification
-    compiled = _installed_compiled(venv, package)
-    if compiled is None or compiled:
+    installed = _installed_modules(venv, package)
+    if installed is None:
         return verification
     reason = _skipped_extension(result.output)
-    detail = "installed with no compiled modules, though its wheels for other Pythons have them"
+    if reference is not None and reference[1]:
+        wheel, expected = reference
+        missing = sorted(expected - installed)
+        if not missing:
+            return verification
+        if len(expected) == 1:
+            detail = f"installed without {missing[0]}, which {wheel} has"
+        elif len(missing) == len(expected):
+            detail = f"installed none of the {len(expected)} compiled modules in {wheel}"
+        else:
+            shown = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
+            detail = (
+                f"missing {len(missing)} of the {len(expected)} compiled modules in "
+                f"{wheel}: {shown}"
+            )
+    elif installed:
+        return verification
+    else:
+        detail = "installed with no compiled modules, though its wheels for other Pythons have them"
     if reason:
         detail = f"{reason} ({detail})"
     return Verification("builds-without-extension", detail)
+
+
+def _lookup(
+    reference: Reference | None, package: str, version: str
+) -> tuple[str, frozenset[str]] | None:
+    if reference is None or not version:
+        return None
+    return reference(package, version)
 
 
 def _classify(finding: Finding, result: RunResult, timeout: float) -> Verification:
@@ -317,6 +348,7 @@ def _verify_group(
     timeout: float,
     index_url: str,
     fix_cache: FixCache,
+    reference: Reference | None = None,
 ) -> list[Verification]:
     temporary = tempfile.mkdtemp()
     try:
@@ -362,7 +394,9 @@ def _verify_group(
         for finding in findings:
             verification = _classify(finding, result, timeout)
             if finding.rule in _BUILD_ONLY_RULES:
-                verification = _check_extension(verification, result, venv, package)
+                verification = _check_extension(
+                    verification, result, venv, package, _lookup(reference, package, version)
+                )
             if verification.status in _UNSUCCESSFUL:
                 verification = replace(verification, hint=header_hint(result.output))
             if verification.status == "confirmed":
@@ -393,6 +427,7 @@ def verify(
     uv: str | None = None,
     progress: Callable[[str], None] | None = None,
     jobs: int = 1,
+    reference: Reference | None = None,
 ) -> Report:
     """Build each flagged source distribution and record what really happened."""
 
@@ -448,6 +483,7 @@ def verify(
             timeout=timeout,
             index_url=index_url,
             fix_cache=fix_cache,
+            reference=reference,
         )
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:

@@ -97,7 +97,7 @@ def test_summary_counts_source_builds_that_worked() -> None:
 
     text = render_text(report)
 
-    assert "1 of 3 source builds worked, 1 built without its C extension" in text
+    assert "1 of 3 source builds worked, 1 built with compiled modules missing" in text
     assert "  verified: fails (detail)" in text
 
 
