@@ -403,7 +403,7 @@ cache directory (`~/.cache/canibuild` on Linux, or `$CANIBUILD_CACHE_DIR`).
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: driftwright/canibuild@v0.9.7
+- uses: driftwright/canibuild@v0.9.8
   with:
     lockfiles: uv.lock          # default: every uv.lock, poetry.lock, pylock*.toml, requirements*.txt
     python: "3.12"              # default: as for --python below
@@ -434,7 +434,7 @@ own.
 ```yaml
 repos:
   - repo: https://github.com/driftwright/canibuild
-    rev: v0.9.7
+    rev: v0.9.8
     hooks:
       - id: canibuild
         # args: [--python, "3.12"]

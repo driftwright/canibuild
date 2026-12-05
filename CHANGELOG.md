@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.8 (2026-12-05)
+
 - An import inside an `except` block is a warning, like an import inside a function,
   instead of an error. cryptography 38.0.1 only imports `pkg_resources` after `setup()`
   fails, to print debug assistance, so a fresh build was a false error.
