@@ -94,3 +94,25 @@ Run on 2026-12-05 with canibuild 0.2.0 and uv 0.13.10, same lockfiles and target
 | pcse-notebooks | salib 1.3.12 | confirmed: `No module named 'pkg_resources'` | builds |
 | wenet | openai-whisper 20231117 | confirmed: `No module named 'pkg_resources'` | builds |
 | whisper-s2t | openai-whisper 20231117 | confirmed: `No module named 'pkg_resources'` | builds |
+
+## Git, path and URL dependencies
+
+Run on 2026-12-05 with canibuild 0.3.0. Every direct dependency in the lockfiles above,
+plus a uv project that locks `flatdict` from git, `jproperties` from an sdist URL and a
+local directory, was checked and then built with `uv pip install --no-deps` from the same
+reference:
+
+| Lockfile | Dependency | Real build | canibuild |
+| --- | --- | --- | --- |
+| Whisper-WebUI | `git+https://github.com/jhj0517/jhj0517-whisper.git` (unpinned, checked at `197244318d5d`) | fails: `No module named 'pkg_resources'` | error `pkg-resources` |
+| Whisper-WebUI | `git+https://github.com/jhj0517/ultimatevocalremover_api.git` | builds | builds from source |
+| Whisper-WebUI | `git+https://github.com/jhj0517/pyrubberband.git` | builds | builds from source |
+| mcp-bible | mcp-weather, git `cdcae1b61322` | builds | builds from source |
+| moshi-finetune | moshi, git `061cc4c630d9`, subdirectory `moshi` | builds | builds from source |
+| uv sample | flatdict 4.0.1, git `f86186671944` | fails: `pkg_resources` | error `pkg-resources`, confirmed by `--verify`; builds with `setuptools<82` |
+| uv sample | jproperties 2.1.1, sdist URL | fails: `pkg_resources` (via setuptools-scm 3.5) | error `build-tool-needs-pkg-resources`, confirmed; builds with `setuptools<82` |
+| uv sample | localpkg, local directory | builds | builds from source |
+
+`flash-attn` 2.8.3.post2 (OmniNWM) with `torch` added to its build through
+`extra-build-dependencies` gets past the missing import and then fails on
+`CUDA_HOME environment variable is not set`, which `--verify` now reports.

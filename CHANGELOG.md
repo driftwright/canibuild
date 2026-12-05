@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-05)
+
+- Git, path and URL dependencies are now checked instead of listed as not checked.
+  Git sources are fetched at the locked commit (shallow, hooks disabled, no submodules)
+  and cached by commit; local directories and archives are read in place; URL sdists are
+  downloaded and wheel URLs are matched against the target. Package code is never run.
+  Findings say where the code came from, and `--verify` builds them from the same
+  reference.
+- no-binary and no-build settings are honoured: from `[tool.uv]`, `[tool.uv.pip]`,
+  `uv.toml`, requirements-file `--no-binary` / `--only-binary` lines, and the new
+  `--no-binary` / `--no-build` options. A package that needs a build while builds are
+  forbidden is reported with the new `no-build` rule. The report shows the settings in
+  effect. The GitHub Action has matching `no-binary` and `no-build` inputs.
+- `--verify` retries a confirmed missing build requirement with it added through uv's
+  `extra-build-dependencies`, and shows the next error when the build still fails.
+- `--verify` explains why it skipped a foreign target platform.
+
 ## 0.2.0 (2026-12-05)
 
 - `--verify` builds each flagged sdist in a throwaway uv environment and reports, per
