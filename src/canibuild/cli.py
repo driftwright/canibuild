@@ -16,7 +16,7 @@ from .model import BuildPolicy, Report, Severity
 from .pypi import Index, default_cache_dir
 from .report import render_json, render_text
 from .target import Target
-from .verify import default_jobs, verify
+from .verify import default_jobs, verify_all
 from .wheels import index_reference
 
 _TOOL_NAMES = {"uv": "uv", "uv-pip": "uv pip", "pip": "pip", "poetry": "poetry"}
@@ -243,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cache_dir = default_cache_dir()
     index = Index(cache_dir=cache_dir)
 
-    reports: list[Report] = []
+    checked: list[tuple[Report, Target]] = []
     for name in args.lockfiles:
         path = Path(name)
         if not path.is_file():
@@ -263,16 +263,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         except lockfiles.LockfileError as exc:
             print(f"canibuild: {exc}", file=sys.stderr)
             return 2
-        if args.verify:
-            report = verify(
-                report,
-                target,
-                timeout=args.verify_timeout,
-                jobs=args.verify_jobs,
-                reference=index_reference(index, target),
-                progress=lambda message: print(f"canibuild: {message}", file=sys.stderr),
-            )
-        reports.append(report)
+        checked.append((report, target))
+
+    if args.verify:
+        # One pool for all lockfiles, so a package pinned in several is built once.
+        reports = verify_all(
+            checked,
+            timeout=args.verify_timeout,
+            jobs=args.verify_jobs,
+            references=lambda target: index_reference(index, target),
+            progress=lambda message: print(f"canibuild: {message}", file=sys.stderr),
+        )
+    else:
+        reports = [report for report, _ in checked]
 
     if args.json_report:
         Path(args.json_report).write_text(_json_list(reports) + "\n", encoding="utf-8")

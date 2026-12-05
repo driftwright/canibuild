@@ -330,16 +330,15 @@ def test_verify_calls_verify_and_prints_progress(
     install_check(monkeypatch, result)
     calls: dict[str, object] = {}
 
-    def fake_verify(report: Report, target: Target, **kwargs: object) -> Report:
-        calls["report"] = report
-        calls["target"] = target
+    def fake_verify(items: list[tuple[Report, Target]], **kwargs: object) -> list[Report]:
+        [(calls["report"], calls["target"])] = items
         calls["kwargs"] = kwargs
         progress = kwargs.get("progress")
         assert callable(progress)
         progress("building demo 1.0 to verify...")
-        return report
+        return [report for report, _ in items]
 
-    monkeypatch.setattr(cli, "verify", fake_verify)
+    monkeypatch.setattr(cli, "verify_all", fake_verify)
 
     assert cli.main(["--verify", str(lockfile)]) == 1
     assert calls["report"] is result
@@ -406,13 +405,33 @@ def test_verify_jobs_is_passed_on_and_must_be_positive(
     install_check(monkeypatch, report(tmp_path))
     jobs: list[object] = []
 
-    def fake_verify(report: Report, target: Target, **kwargs: object) -> Report:
+    def fake_verify(items: list[tuple[Report, Target]], **kwargs: object) -> list[Report]:
         jobs.append(kwargs["jobs"])
-        return report
+        return [report for report, _ in items]
 
-    monkeypatch.setattr(cli, "verify", fake_verify)
+    monkeypatch.setattr(cli, "verify_all", fake_verify)
 
     assert cli.main(["--verify", "--verify-jobs", "3", str(lockfile)]) == 0
     assert jobs == [3]
     assert cli.main(["--verify", "--verify-jobs", "0", str(lockfile)]) == 2
     assert "--verify-jobs must be at least 1" in capsys.readouterr().err
+
+
+def test_verify_runs_once_for_all_lockfiles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("demo==1.0\n", encoding="utf-8")
+    second.write_text("demo==1.0\n", encoding="utf-8")
+    install_check(monkeypatch, report(tmp_path))
+    calls: list[int] = []
+
+    def fake_verify(items: list[tuple[Report, Target]], **kwargs: object) -> list[Report]:
+        calls.append(len(items))
+        return [report for report, _ in items]
+
+    monkeypatch.setattr(cli, "verify_all", fake_verify)
+
+    assert cli.main(["--verify", str(first), str(second)]) == 0
+    assert calls == [2]

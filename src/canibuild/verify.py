@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -275,7 +275,7 @@ def _install_argv(
 
 # Results of fix builds, shared by groups that may run in parallel threads.
 # dict.get and dict.setdefault are atomic, which is all the sharing needs.
-FixCache = dict[tuple[str, str, str], tuple[bool, str]]
+FixCache = dict[tuple[str, str, str | None, Target, str], tuple[bool, str]]
 
 
 def default_jobs() -> int:
@@ -294,6 +294,7 @@ def _try_fix(
     runner: Runner,
     timeout: float,
     env: dict[str, str],
+    target: Target,
     fix_cache: FixCache,
 ) -> Verification:
     """Build once more with the finding's fix applied, and record whether it builds."""
@@ -314,7 +315,7 @@ def _try_fix(
     else:
         return verification
 
-    key = (package, finding.version or "", description)
+    key = (package, finding.version or "", finding.source, target, description)
     cached = fix_cache.get(key)
     if cached is None:
         path = workdir / name
@@ -409,6 +410,7 @@ def _verify_group(
                     runner=runner,
                     timeout=timeout,
                     env=env,
+                    target=target,
                     fix_cache=fix_cache,
                 )
             verifications.append(verification)
@@ -431,47 +433,92 @@ def verify(
 ) -> Report:
     """Build each flagged source distribution and record what really happened."""
 
+    return verify_all(
+        [(report, target)],
+        runner=runner,
+        timeout=timeout,
+        index_url=index_url,
+        uv=uv,
+        progress=progress,
+        jobs=jobs,
+        references=None if reference is None else (lambda _: reference),
+    )[0]
+
+
+def _skip_all(report: Report, detail: str) -> Report:
+    skipped = Verification("skipped", detail)
+    findings = [
+        replace(finding, verification=skipped) if _candidate(finding) else finding
+        for finding in report.findings
+    ]
+    return replace(report, findings=findings)
+
+
+# A build is identified by what goes into it: the package, its version or source,
+# and the target Python. Fix builds are cached by the fix as well (see _try_fix).
+_BuildKey = tuple[str, str, str | None, Target]
+
+
+def verify_all(
+    items: Sequence[tuple[Report, Target]],
+    *,
+    runner: Runner | None = None,
+    timeout: float = 900.0,
+    index_url: str = "https://pypi.org/simple",
+    uv: str | None = None,
+    progress: Callable[[str], None] | None = None,
+    jobs: int = 1,
+    references: Callable[[Target], Reference | None] | None = None,
+) -> list[Report]:
+    """Verify several reports with one pool of builds.
+
+    A package flagged in more than one report, at the same version or source and for
+    the same target, is built once and the result is shared.
+    """
+
     if runner is None:
         runner = subprocess_runner
-    findings = list(report.findings)
-    candidates = [index for index, finding in enumerate(findings) if _candidate(finding)]
-    if not candidates:
-        return replace(report, findings=findings)
+    reports = [replace(report, findings=list(report.findings)) for report, _ in items]
+    if not any(_candidate(f) for report in reports for f in report.findings):
+        return reports
 
     uv_path = uv or shutil.which("uv")
     if uv_path is None:
-        skipped = Verification("skipped", "uv not found; install uv to verify builds")
-        for index in candidates:
-            findings[index] = replace(findings[index], verification=skipped)
-        return replace(report, findings=findings)
+        return [
+            _skip_all(report, "uv not found; install uv to verify builds") for report in reports
+        ]
 
     current = _current_platform()
-    if target.platform != "current" and target.platform != current:
-        detail = (
-            f"not built: --verify builds on this machine ({current}), "
-            f"but the target platform is {target.platform}"
-        )
-        skipped = Verification("skipped", detail)
-        for index in candidates:
-            findings[index] = replace(findings[index], verification=skipped)
-        return replace(report, findings=findings)
-
-    groups: dict[tuple[str, str, str | None], list[int]] = {}
-    for index in candidates:
-        finding = findings[index]
-        if finding.version is None and finding.source is None:
-            findings[index] = replace(
-                finding,
-                verification=Verification("skipped", "package is not pinned to a version"),
+    groups: dict[_BuildKey, list[tuple[int, int]]] = {}
+    for position, (report, (_, target)) in enumerate(zip(reports, items, strict=True)):
+        if target.platform != "current" and target.platform != current:
+            reports[position] = _skip_all(
+                report,
+                f"not built: --verify builds on this machine ({current}), "
+                f"but the target platform is {target.platform}",
             )
             continue
-        key = (finding.package, finding.version or "", finding.source)
-        groups.setdefault(key, []).append(index)
+        for index, finding in enumerate(report.findings):
+            if not _candidate(finding):
+                continue
+            if finding.version is None and finding.source is None:
+                report.findings[index] = replace(
+                    finding,
+                    verification=Verification("skipped", "package is not pinned to a version"),
+                )
+                continue
+            key = (finding.package, finding.version or "", finding.source, target)
+            groups.setdefault(key, []).append((position, index))
 
     fix_cache: FixCache = {}
+    reference_cache: dict[Target, Reference | None] = {}
+    for key in groups:
+        target = key[3]
+        if references is not None and target not in reference_cache:
+            reference_cache[target] = references(target)
 
-    def build(key: tuple[str, str, str | None], group: list[Finding]) -> list[Verification]:
-        package, version, source = key
+    def build(key: _BuildKey, group: list[Finding]) -> list[Verification]:
+        package, version, source, target = key
         return _verify_group(
             group,
             package=package,
@@ -483,26 +530,25 @@ def verify(
             timeout=timeout,
             index_url=index_url,
             fix_cache=fix_cache,
-            reference=reference,
+            reference=reference_cache.get(target),
         )
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         # Submitted and collected in the same order, so progress and results do not
         # depend on which build finishes first.
         futures = [
-            (key, pool.submit(build, key, [findings[index] for index in indexes]))
-            for key, indexes in groups.items()
+            (key, pool.submit(build, key, [reports[p].findings[i] for p, i in members]))
+            for key, members in groups.items()
         ]
         for key, future in futures:
             if progress is not None:
                 progress(f"building {key[0]} {key[1]} to verify...")
             verifications = future.result()
-            indexes = groups[key]
-            for index, verification in zip(indexes, verifications, strict=True):
-                finding = replace(findings[index], verification=verification)
+            for (position, index), verification in zip(groups[key], verifications, strict=True):
+                finding = replace(reports[position].findings[index], verification=verification)
                 if finding.rule in _BUILD_ONLY_RULES and verification.status == "fails":
                     # The source build really fails on the target: no longer just a warning.
                     finding = replace(finding, severity=Severity.ERROR)
-                findings[index] = finding
+                reports[position].findings[index] = finding
 
-    return replace(report, findings=findings)
+    return reports

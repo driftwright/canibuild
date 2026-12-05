@@ -13,7 +13,7 @@ from canibuild import verify as verify_module
 from canibuild.headers import header_hint
 from canibuild.model import Finding, Report, Severity, Verification
 from canibuild.target import Target
-from canibuild.verify import RunResult, verify
+from canibuild.verify import RunResult, verify, verify_all
 
 
 class FakeRunner:
@@ -658,3 +658,48 @@ def test_reference_with_no_modules_falls_back_to_any_compiled_module() -> None:
 
     assert verification.status == "builds-without-extension"
     assert verification.detail.startswith("installed with no compiled modules")
+
+
+def test_a_package_in_several_reports_is_built_once() -> None:
+    runner = FakeRunner(
+        [RunResult(0, ""), RunResult(1, "No module named 'pkg_resources'"), RunResult(0, "")]
+        + [RunResult(0, ""), RunResult(0, "")]
+    )
+    shared = make_finding("pkg-resources", build_constraint="setuptools<82")
+    other_target = Target.parse(python="3.13", platform="current")
+
+    first, second, third = verify_all(
+        [(sample(shared), target()), (sample(shared), target()), (sample(shared), other_target)],
+        runner=runner,
+        uv="/usr/bin/uv",
+    )
+
+    # One build and one fix build for 3.12, shared by two reports; 3.13 is its own build.
+    assert len(install_calls(runner)) == 3
+    for report in (first, second):
+        verification = report.findings[0].verification
+        assert verification is not None
+        assert verification.status == "confirmed"
+        assert verification.fix_builds is True
+    verification = third.findings[0].verification
+    assert verification is not None
+    assert verification.status == "refuted"
+
+
+def test_reports_for_another_platform_are_skipped_alone() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, "")])
+    finding = make_finding("pkg-resources")
+    elsewhere = Target.parse(python="3.12", platform="windows-arm64")
+    if verify_module._current_platform() == "windows-arm64":
+        elsewhere = Target.parse(python="3.12", platform="linux-x86_64")
+
+    here, there = verify_all(
+        [(sample(finding), target()), (sample(finding), elsewhere)],
+        runner=runner,
+        uv="/usr/bin/uv",
+    )
+
+    assert here.findings[0].verification is not None
+    assert here.findings[0].verification.status == "refuted"
+    assert there.findings[0].verification is not None
+    assert there.findings[0].verification.status == "skipped"
