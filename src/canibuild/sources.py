@@ -6,7 +6,9 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -45,6 +47,22 @@ def _default_git(argv: list[str], cwd: Path) -> str:
         detail = (completed.stderr or completed.stdout).strip()
         raise SourceError(detail or f"git exited with status {completed.returncode}")
     return completed.stdout
+
+
+def remove_tree(path: Path) -> None:
+    """Delete a directory, including git's read-only object files on Windows."""
+
+    def retry(function: Callable[..., object], target: str, _error: object) -> None:
+        try:
+            os.chmod(target, stat.S_IWRITE)
+            function(target)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
 
 
 def _last_segment(value: str) -> str:
@@ -142,7 +160,7 @@ def fetch_git(
             return output.strip().splitlines()[-1]
         return revision or "HEAD"
     finally:
-        shutil.rmtree(hooks, ignore_errors=True)
+        remove_tree(hooks)
 
 
 class Sources:
@@ -206,7 +224,7 @@ class Sources:
                     pass  # another thread stored the same commit first
             return info, None
         finally:
-            shutil.rmtree(temporary, ignore_errors=True)
+            remove_tree(temporary)
 
     def _path_info(self, direct: DirectSource, base: Path) -> tuple[SdistInfo | None, str | None]:
         path = Path(direct.location)

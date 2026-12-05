@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from canibuild.model import DirectSource, Pin
-from canibuild.sources import SourceError, Sources, fetch_git
+from canibuild.sources import SourceError, Sources, fetch_git, remove_tree
 
 
 class FakeIndex:
@@ -87,7 +87,7 @@ def test_git_checkout_is_cached_by_commit(tmp_path: Path) -> None:
     )
 
     first, _ = sources.info(pin)
-    shutil.rmtree(repo)
+    remove_tree(repo)
     second, _ = sources.info(pin)
 
     assert first is not None and second is not None
