@@ -318,6 +318,39 @@ def test_deferred_pkg_resources_is_a_warning(build_sdist: Builder) -> None:
     )
 
 
+def test_uvloop_style_pkg_resources_is_ignored_when_c_is_shipped(build_sdist: Builder) -> None:
+    setup_py = (
+        "import os\nfrom setuptools import setup, Extension\n"
+        "class build_ext:\n"
+        "    def finalize_options(self):\n"
+        "        need_cythonize = self.cython_always\n"
+        "        for extension in self.distribution.ext_modules:\n"
+        "            for i, sfile in enumerate(extension.sources):\n"
+        "                if sfile.endswith('.pyx'):\n"
+        "                    prefix, ext = os.path.splitext(sfile)\n"
+        "                    cfile = prefix + '.c'\n"
+        "                    if os.path.exists(cfile) and not self.cython_always:\n"
+        "                        extension.sources[i] = cfile\n"
+        "                    else:\n"
+        "                        need_cythonize = True\n"
+        "        if need_cythonize:\n"
+        "            import pkg_resources\n"
+        'setup(ext_modules=[Extension("pkg.loop", sources=["pkg/loop.pyx"])])\n'
+    )
+
+    shipped = findings(
+        build_sdist,
+        setup_py,
+        extra={"pkg/loop.pyx": "", "pkg/loop.c": "/* generated */\n"},
+    )
+    assert not by_rule(shipped, "pkg-resources")
+
+    missing = findings(build_sdist, setup_py, extra={"pkg/loop.pyx": ""})
+    matches = by_rule(missing, "pkg-resources")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.WARNING
+
+
 def test_module_level_import_wins_over_deferred(build_sdist: Builder) -> None:
     result = findings(
         build_sdist,

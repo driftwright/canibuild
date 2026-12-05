@@ -98,7 +98,11 @@ and through paths built from the setup script's own location
 (`HERE = os.path.dirname(os.path.abspath(__file__))`, `os.path.join(HERE, ...)`,
 `Path(__file__).parent / ...`). pygame 2.6.1,
 for example, only imports Cython when its generated C files are missing, and msilib for
-`bdist_msi`. When a condition can't be worked out, the import is reported as before.
+`bdist_msi`. A loop over `Extension(...).sources` is followed when those paths are
+literals: uvloop 0.22.1 and asyncpg 0.29.0 import `pkg_resources` only if a `.pyx`
+source has no matching `.c`, so the import is ignored when the sdist already ships
+the generated C (including when that loop lives in `build_ext.finalize_options`).
+When a condition can't be worked out, the import is reported as before.
 Packages that build from source with no known problem are listed as such, with a note
 when they compile native code. When such a package has compiled wheels, just none for
 the target (say, wheels up to `cp313` but not `cp315` or `cp314t`), it is reported as a

@@ -284,3 +284,138 @@ def test_base_reassigned_in_an_unknown_branch_is_unknown() -> None:
     )
 
     assert dead_lines(source, GEN) == []
+
+
+# Trimmed from uvloop 0.22.1 and asyncpg 0.29.0: a flag starts false, a loop over
+# Extension.sources sets it only when a .pyx file has no matching .c, and the
+# Cython import sits behind that flag inside build_ext.finalize_options.
+CYTHONIZE_LOOP = textwrap.dedent(
+    """
+    import os
+    from setuptools import setup, Extension
+
+    class build_ext:
+        def finalize_options(self):
+            need_cythonize = self.cython_always
+            for extension in self.distribution.ext_modules:
+                for i, sfile in enumerate(extension.sources):
+                    if sfile.endswith('.pyx'):
+                        prefix, ext = os.path.splitext(sfile)
+                        cfile = prefix + '.c'
+                        if os.path.exists(cfile) and not self.cython_always:
+                            extension.sources[i] = cfile
+                        else:
+                            need_cythonize = True
+            if need_cythonize:
+                import pkg_resources
+
+    setup(ext_modules=[Extension("pkg.loop", sources=["pkg/loop.pyx"])])
+    """
+)
+
+ASYNC_PG_LOOP = textwrap.dedent(
+    """
+    import os
+    import setuptools
+
+    class build_ext:
+        def initialize_options(self):
+            if os.environ.get("ASYNCPG_DEBUG"):
+                self.cython_always = True
+            else:
+                self.cython_always = False
+
+        def finalize_options(self):
+            if not self.cython_always:
+                self.cython_always = bool(os.environ.get("ASYNCPG_BUILD_CYTHON_ALWAYS"))
+            need_cythonize = self.cython_always
+            for extension in self.distribution.ext_modules:
+                for i, sfile in enumerate(extension.sources):
+                    if sfile.endswith('.pyx'):
+                        prefix, ext = os.path.splitext(sfile)
+                        cfile = prefix + '.c'
+                        if os.path.exists(cfile) and not self.cython_always:
+                            extension.sources[i] = cfile
+                        else:
+                            need_cythonize = True
+            if need_cythonize:
+                import pkg_resources
+
+    setuptools.setup(
+        ext_modules=[
+            setuptools.extension.Extension(
+                "pkg.pgproto", ["pkg/pgproto.pyx"]
+            ),
+            setuptools.extension.Extension(
+                "pkg.protocol",
+                ["pkg/record.c", "pkg/protocol.pyx"],
+            ),
+        ]
+    )
+    """
+)
+
+
+def test_cythonize_loop_is_dead_when_generated_c_is_shipped() -> None:
+    paths = frozenset({"setup.py", "pkg/loop.pyx", "pkg/loop.c"})
+
+    assert "import pkg_resources" not in import_lines(CYTHONIZE_LOOP, paths)
+
+
+def test_cythonize_loop_runs_when_generated_c_is_missing() -> None:
+    paths = frozenset({"setup.py", "pkg/loop.pyx"})
+
+    assert "import pkg_resources" in import_lines(CYTHONIZE_LOOP, paths)
+
+
+def test_cythonize_loop_is_unknown_without_a_file_list() -> None:
+    assert "import pkg_resources" in import_lines(CYTHONIZE_LOOP, None)
+
+
+def test_asyncpg_style_loop_is_dead_when_every_pyx_has_c() -> None:
+    paths = frozenset(
+        {
+            "setup.py",
+            "pkg/pgproto.pyx",
+            "pkg/pgproto.c",
+            "pkg/protocol.pyx",
+            "pkg/protocol.c",
+            "pkg/record.c",
+        }
+    )
+
+    assert "import pkg_resources" not in import_lines(ASYNC_PG_LOOP, paths)
+
+
+def test_asyncpg_style_loop_runs_when_one_c_file_is_missing() -> None:
+    paths = frozenset(
+        {"setup.py", "pkg/pgproto.pyx", "pkg/pgproto.c", "pkg/protocol.pyx", "pkg/record.c"}
+    )
+
+    assert "import pkg_resources" in import_lines(ASYNC_PG_LOOP, paths)
+
+
+def test_sources_from_an_unknown_variable_keep_the_import() -> None:
+    source = textwrap.dedent(
+        """
+        import os
+        from setuptools import setup, Extension
+
+        class build_ext:
+            def finalize_options(self):
+                need_cythonize = False
+                for sfile in extra_sources:
+                    if sfile.endswith(".pyx"):
+                        prefix, ext = os.path.splitext(sfile)
+                        if not os.path.exists(prefix + ".c"):
+                            need_cythonize = True
+                if need_cythonize:
+                    import pkg_resources
+
+        setup(ext_modules=[Extension("pkg.loop", sources=["pkg/loop.pyx"])])
+        """
+    )
+
+    assert "import pkg_resources" in import_lines(
+        source, frozenset({"setup.py", "pkg/loop.pyx", "pkg/loop.c"})
+    )

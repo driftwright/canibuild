@@ -6,7 +6,11 @@ build backend runs setup.py with ``egg_info``, ``dist_info``, ``bdist_wheel``,
 ``sdist`` or ``editable_wheel`` as the command (setuptools/build_meta.py), so a
 branch that needs any other command on the command line is dead code for pip/uv.
 Checks for files (``os.path.exists``, ``glob.glob``) are answered from the sdist's
-file list, which is how pygame decides whether to run Cython.
+file list, which is how pygame decides whether to run Cython. A loop over
+``Extension(...).sources`` is stepped through when those paths are literals, so a
+flag set only when a ``.pyx`` file has no matching ``.c`` (uvloop, asyncpg) stays
+false when the sdist already ships the generated C. Method bodies are checked too,
+because that loop usually lives in ``build_ext.finalize_options``.
 
 Every condition evaluates to True, False or None (unknown). Only a branch whose
 condition is certainly false is reported dead, so an unknown condition keeps the
@@ -82,6 +86,11 @@ _JOIN = {"os.path.join", "path.join", "join"}
 _PATH_TYPES = {"Path", "pathlib.Path", "PurePath", "pathlib.PurePath"}
 _CWD = {"os.getcwd", "Path.cwd", "pathlib.Path.cwd"}
 _PATH_METHODS = {"exists", "is_file", "is_dir"}
+_SPLITEXT = {"os.path.splitext", "path.splitext", "splitext"}
+# setuptools user options a pep517/pip/uv build does not pass; they default to False.
+# Environment overrides of the same options (asyncpg's ASYNCPG_BUILD_CYTHON_ALWAYS)
+# are treated the same way as ``--cython-always`` on sys.argv.
+_DEFAULT_FALSE_OPTIONS = frozenset({"cython_always"})
 
 
 def _is_sys_argv(node: ast.AST) -> bool:
@@ -145,6 +154,67 @@ def _assigned_names(nodes: Iterable[ast.AST]) -> set[str]:
     return names
 
 
+def _is_extension_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == "Extension"
+    return isinstance(func, ast.Attribute) and func.attr == "Extension"
+
+
+def _literal_strings(node: ast.AST) -> list[str] | None:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return None
+    values: list[str] = []
+    for element in node.elts:
+        text = _string(element)
+        if text is None:
+            return None
+        values.append(text)
+    return values
+
+
+def _literal_extension_sources(tree: ast.AST) -> tuple[str, ...] | None:
+    """Source paths from module-level Extension() calls, or None if any are unknown."""
+    found: list[str] = []
+    complete = True
+
+    def walk(node: ast.AST) -> None:
+        nonlocal complete
+        if isinstance(node, ast.Call) and _is_extension_call(node):
+            sources_node: ast.AST | None = None
+            for keyword in node.keywords:
+                if keyword.arg == "sources":
+                    sources_node = keyword.value
+                    break
+            if sources_node is None and len(node.args) >= 2:
+                sources_node = node.args[1]
+            if sources_node is None:
+                complete = False
+                return
+            values = _literal_strings(sources_node)
+            if values is None:
+                complete = False
+                return
+            found.extend(values)
+            return
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            # Class bodies are skipped too: Extension() calls live at module level.
+            if isinstance(child, ast.ClassDef):
+                continue
+            walk(child)
+
+    walk(tree)
+    return None if not complete else tuple(found)
+
+
+def _function_defs(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [
+        node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
 class _Reach:
     def __init__(
         self,
@@ -152,8 +222,10 @@ class _Reach:
         paths: frozenset[str] | None,
         added: frozenset[str] | None,
         filename: str = "setup.py",
+        extension_sources: tuple[str, ...] | None = None,
     ) -> None:
         self.paths = paths
+        self.extension_sources = extension_sources
         # Where __file__ points, relative to the sdist root (the build's working directory).
         self.filename = filename
         # Strings the package's code may add to sys.argv; None if it adds unknown ones.
@@ -215,6 +287,11 @@ class _Reach:
             return None if inner is None else _normalise(posixpath.dirname(inner))
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             return self._joined([node.left, node.right], env)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self._location(node.left, env)
+            right = _string(node.right)
+            if left is not None and right is not None:
+                return _normalise(left + right)
         if not isinstance(node, ast.Call) or node.keywords:
             return None
         name = ast.unparse(node.func)
@@ -248,6 +325,50 @@ class _Reach:
         if any(location is None for location in locations):
             return None
         return _normalise("/".join(location for location in locations if location))
+
+    def _splitext(self, node: ast.AST, env: Mapping[str, Binding]) -> tuple[str, str] | None:
+        if not isinstance(node, ast.Call) or node.keywords or len(node.args) != 1:
+            return None
+        if ast.unparse(node.func) not in _SPLITEXT:
+            return None
+        location = self._location(node.args[0], env)
+        if location is None:
+            return None
+        prefix, ext = posixpath.splitext(location)
+        return prefix, ext
+
+    def _sources_iterable(self, node: ast.AST) -> list[str] | None:
+        """Literal Extension sources if this iterates extension.sources or enumerate(...)."""
+        if self.extension_sources is None:
+            return None
+        target = node
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "enumerate" and node.args:
+            target = node.args[0]
+        if isinstance(target, ast.Attribute) and target.attr == "sources":
+            return list(self.extension_sources)
+        return None
+
+    def _is_ext_modules_iter(self, node: ast.AST) -> bool:
+        return isinstance(node, ast.Attribute) and node.attr == "ext_modules"
+
+    def _bind_source(
+        self, target: ast.AST, source: str, iter_node: ast.AST, env: dict[str, Binding]
+    ) -> bool:
+        """Bind a for-loop target to one Extension source path. False if the target is unknown."""
+        path = _Dir(source)
+        if isinstance(iter_node, ast.Call) and ast.unparse(iter_node.func) == "enumerate":
+            if not (isinstance(target, ast.Tuple) and len(target.elts) == 2):
+                return False
+            first, second = target.elts
+            if not isinstance(first, ast.Name) or not isinstance(second, ast.Name):
+                return False
+            env[first.id] = None
+            env[second.id] = path
+            return True
+        if isinstance(target, ast.Name):
+            env[target.id] = path
+            return True
+        return False
 
     def _membership(self, node: ast.Compare) -> Value:
         if len(node.ops) != 1:
@@ -307,6 +428,17 @@ class _Reach:
         name = ast.unparse(node.func)
         if name == "any":
             return self._any_over_argv(node)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "endswith"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            location = self._location(node.func.value, env)
+            suffix = _string(node.args[0])
+            if location is not None and suffix is not None:
+                return location.endswith(suffix)
+            return None
         if name in {
             "os.path.exists",
             "os.path.isfile",
@@ -347,6 +479,13 @@ class _Reach:
                 return None
             bound = env.get(node.id)
             return True if isinstance(bound, _Dir) else bound
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "self"
+            and node.attr in _DEFAULT_FALSE_OPTIONS
+        ):
+            return False
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return _not(self.value(node.operand, env))
         if isinstance(node, ast.BoolOp):
@@ -425,6 +564,18 @@ class _Reach:
             return env
         if isinstance(node, ast.Assign):
             env = dict(env)
+            parts = self._splitext(node.value, env)
+            if (
+                parts is not None
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Tuple)
+            ):
+                elts = node.targets[0].elts
+                if len(elts) == len(parts) and all(isinstance(elt, ast.Name) for elt in elts):
+                    for elt, part in zip(elts, parts, strict=True):
+                        env[elt.id] = _Dir(part)
+                        self.argv_checks.pop(elt.id, None)
+                    return env
             value: Binding = self.value(node.value, env)
             if not isinstance(node.value, ast.Constant):
                 location = self._location(node.value, env)
@@ -459,6 +610,32 @@ class _Reach:
             return self.walk(node.finalbody, result)  # type: ignore[attr-defined]
         if isinstance(node, (ast.With, ast.AsyncWith)):
             return self.walk(node.body, env)
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            sources = self._sources_iterable(node.iter)
+            if sources is not None:
+                # Step through known Extension sources. In-loop branch marks
+                # may differ per file, so only the environment after the last
+                # iteration is kept; dead marks from the body are discarded.
+                saved_dead = set(self.dead)
+                current = dict(env)
+                ok = True
+                for source in sources:
+                    self.dead = set(saved_dead)
+                    iter_env = dict(current)
+                    if not self._bind_source(node.target, source, node.iter, iter_env):
+                        ok = False
+                        break
+                    current = self.walk(node.body, iter_env)
+                self.dead = saved_dead
+                if ok:
+                    return current
+            elif self._is_ext_modules_iter(node.iter):
+                # Walk once so a nested loop over extension.sources can run;
+                # do not wipe flags assigned in that inner loop.
+                saved_dead = set(self.dead)
+                current = self.walk(node.body, dict(env))
+                self.dead = saved_dead
+                return current
         if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
             # The loop may run zero or more times.
             loop_env = dict(env)
@@ -529,7 +706,20 @@ def dead_statements(
     sources: Mapping[str, str],
     filename: str = "setup.py",
 ) -> set[int]:
-    """Return ids of module-level statements a normal build never runs."""
-    reach = _Reach(tree, paths, _argv_additions(sources), filename)
-    reach.walk(tree.body, {})
+    """Return ids of statements a normal build never runs.
+
+    Module-level code is analysed first, then each function or method body,
+    starting from the bindings left at the end of the module (so ``setup()``
+    has already seen the ``Extension`` list).
+    """
+    reach = _Reach(
+        tree,
+        paths,
+        _argv_additions(sources),
+        filename,
+        extension_sources=_literal_extension_sources(tree),
+    )
+    env = reach.walk(tree.body, {})
+    for function in _function_defs(tree):
+        reach.walk(function.body, dict(env))
     return reach.dead
