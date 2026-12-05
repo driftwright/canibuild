@@ -210,3 +210,109 @@ def test_from_wheel_without_metadata_is_missing() -> None:
 
 def test_from_wheel_rejects_corrupt_bytes() -> None:
     assert from_wheel(b"not a wheel") is None
+
+
+def test_poetry_dependencies_are_read_when_project_table_is_missing(
+    build_sdist: Builder,
+) -> None:
+    info = _info(
+        build_sdist,
+        {
+            "pkg-1.0/pyproject.toml": (
+                "[tool.poetry]\nname = 'parent'\nversion = '1.0'\n\n"
+                "[tool.poetry.dependencies]\n"
+                'python = "^3.10"\n'
+                'pandas = "==1.3.4"\n'
+                'numpy = {version = "===1.21.0", markers = "sys_platform == \'linux\'"}\n'
+                'requests = "^2.28"\n'
+                'gitdep = {git = "https://example.test/repo.git"}\n'
+                'optional-pin = {version = "==9.0.0", optional = true}\n'
+                'exact-extra = {version = "==1.0.0", extras = ["foo", "bar"]}\n'
+                'eq-pin = {version = "=2.0.0"}\n'
+            )
+        },
+    )
+    assert from_sdist(info) == (
+        "pandas==1.3.4",
+        "numpy===1.21.0; sys_platform == 'linux'",
+        "requests>=2.28,<3.0.0",
+        "exact-extra[foo,bar]==1.0.0",
+        "eq-pin==2.0.0",
+    )
+    pins = exact_pins(from_sdist(info), ENV)
+    assert [(pin.key, pin.version) for pin in pins] == [
+        ("pandas", "1.3.4"),
+        ("numpy", "1.21.0"),
+        ("exact-extra", "1.0.0"),
+        ("eq-pin", "2.0.0"),
+    ]
+
+
+def test_poetry_dependencies_respect_python_and_platform_markers(
+    build_sdist: Builder,
+) -> None:
+    info = _info(
+        build_sdist,
+        {
+            "pkg-1.0/pyproject.toml": (
+                "[tool.poetry.dependencies]\n"
+                'winonly = {version = "==1.0.0", markers = "sys_platform == \'win32\'"}\n'
+                'oldpython = {version = "==1.0.0", python = "<3.10"}\n'
+                'current = {version = "==1.0.0", python = "^3.10"}\n'
+            )
+        },
+    )
+    pins = exact_pins(from_sdist(info), ENV)
+    assert [(pin.key, pin.version) for pin in pins] == [("current", "1.0.0")]
+
+
+def test_poetry_dependency_lists_are_followed(build_sdist: Builder) -> None:
+    info = _info(
+        build_sdist,
+        {
+            "pkg-1.0/pyproject.toml": (
+                "[tool.poetry.dependencies]\n"
+                "foo = [\n"
+                '    {version = "==1.0", markers = "python_version < \'3.11\'"},\n'
+                '    {version = "==2.0", markers = "python_version >= \'3.11\'"},\n'
+                "]\n"
+            )
+        },
+    )
+    pins = exact_pins(from_sdist(info), ENV)
+    assert [(pin.key, pin.version) for pin in pins] == [("foo", "2.0")]
+
+
+def test_project_dependencies_win_over_poetry_tables(build_sdist: Builder) -> None:
+    info = _info(
+        build_sdist,
+        {
+            "pkg-1.0/pyproject.toml": (
+                "[project]\nname = 'parent'\nversion = '1.0'\n"
+                'dependencies = ["pandas==1.3.4"]\n\n'
+                "[tool.poetry.dependencies]\n"
+                'python = "^3.10"\n'
+                'numpy = "==1.21.0"\n'
+            )
+        },
+    )
+    assert from_sdist(info) == ("pandas==1.3.4",)
+
+
+def test_empty_poetry_dependencies_do_not_fall_through_to_setup_py(
+    build_sdist: Builder,
+) -> None:
+    info = _info(
+        build_sdist,
+        {
+            "pkg-1.0/pyproject.toml": (
+                "[tool.poetry]\nname = 'parent'\nversion = '1.0'\n\n"
+                "[tool.poetry.dependencies]\n"
+                'python = "^3.10"\n'
+            ),
+            "pkg-1.0/setup.py": (
+                'from setuptools import setup\nsetup(install_requires=["pandas==1.3.4"])\n'
+            ),
+        },
+    )
+    assert from_sdist(info) == ()

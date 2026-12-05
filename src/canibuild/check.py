@@ -23,6 +23,7 @@ from .target import Target, wheel_is_compatible
 
 DEFAULT_TOOLS: dict[str, tuple[str, ...]] = {
     "uv.lock": ("uv",),
+    "poetry.lock": ("poetry",),
     "pylock": ("pip", "uv pip"),
     "requirements": ("pip", "uv pip"),
 }

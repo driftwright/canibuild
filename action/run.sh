@@ -11,7 +11,7 @@ fi
 read -r -a lockfiles <<< "$(echo "$CANIBUILD_LOCKFILES" | tr '\n' ' ')"
 if [[ ${#lockfiles[@]} -eq 0 ]]; then
   shopt -s nullglob
-  lockfiles=(uv.lock pylock*.toml requirements*.txt)
+  lockfiles=(uv.lock poetry.lock pylock*.toml requirements*.txt)
   shopt -u nullglob
   existing=()
   for f in "${lockfiles[@]}"; do [[ -f "$f" ]] && existing+=("$f"); done

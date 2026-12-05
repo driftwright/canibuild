@@ -1,4 +1,4 @@
-"""Read pins and artifacts from uv, pylock and requirements lockfiles."""
+"""Read pins and artifacts from uv, poetry, pylock and requirements lockfiles."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit, urlu
 
 from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from .model import Artifact, BuildPolicy, DirectSource, Pin
 
@@ -61,17 +63,28 @@ def detect_format(path: Path) -> str:
     name = path.name.lower()
     if name == "uv.lock" or name.endswith(".uv.lock"):
         return "uv.lock"
+    if name == "poetry.lock" or name.endswith(".poetry.lock"):
+        return "poetry.lock"
     if name == "pylock.toml" or (name.startswith("pylock.") and name.endswith(".toml")):
         return "pylock"
     return "requirements"
 
 
 def requires_python(path: Path) -> str | None:
-    """Return the lockfile's requires-python (uv.lock and pylock.toml), if it has one."""
+    """Return the lockfile's requires-python, if it has one that PEP 440 can express.
+
+    uv.lock and pylock.toml store this as ``requires-python``. poetry.lock stores
+    Poetry's ``metadata.python-versions`` constraint; caret and tilde forms are
+    converted when possible. Unions with ``||`` are not.
+    """
     path = Path(path)
-    if detect_format(path) == "requirements":
+    format_name = detect_format(path)
+    if format_name == "requirements":
         return None
-    value = _load_toml(path).get("requires-python")
+    data = _load_toml(path)
+    if format_name == "poetry.lock":
+        return _poetry_requires_python(data)
+    value = data.get("requires-python")
     return value if isinstance(value, str) else None
 
 
@@ -81,6 +94,8 @@ def load(path: Path, env: dict[str, str] | None = None) -> list[Pin]:
     format_name = detect_format(path)
     if format_name == "uv.lock":
         return _load_uv(path, env)
+    if format_name == "poetry.lock":
+        return _load_poetry(path, env)
     if format_name == "pylock":
         return _load_pylock(path, env)
     return _load_requirements(path, env, [])
@@ -212,13 +227,15 @@ def build_policy(path: Path) -> BuildPolicy:
     uv.lock reads ``[tool.uv]`` in pyproject.toml and the top level of uv.toml.
     pylock and requirements read ``[tool.uv.pip]`` / ``[pip]``. Requirements files
     add their own ``--no-binary`` / ``--only-binary`` options, including included
-    files, in file order. Precedence is handled by BuildPolicy itself: an explicit
-    package beats the opposite ``:all:`` setting.
+    files, in file order. poetry.lock has no equivalent settings, so the policy
+    is empty unless the CLI adds one. Precedence is handled by BuildPolicy itself:
+    an explicit package beats the opposite ``:all:`` setting.
     """
     path = Path(path)
     state = _PolicyState()
     format_name = detect_format(path)
-    _read_policy_tomls(path.parent, uv_lock=format_name == "uv.lock", state=state)
+    if format_name != "poetry.lock":
+        _read_policy_tomls(path.parent, uv_lock=format_name == "uv.lock", state=state)
     if format_name == "requirements":
         _read_requirements_policy(path, state, [])
     return state.build()
@@ -684,6 +701,314 @@ def _load_pylock(path: Path, env: dict[str, str] | None) -> list[Pin]:
                 marker=marker_text,
                 lockfile=str(path),
                 direct=_pylock_direct(raw_package),
+            )
+        )
+    return pins
+
+
+def _poetry_lock_supported(value: object) -> bool:
+    """Return whether *value* is a Poetry lock-version this reader understands."""
+
+    if not isinstance(value, str):
+        return False
+    try:
+        version = Version(value)
+    except InvalidVersion:
+        return False
+    return version.major in {1, 2}
+
+
+def poetry_constraint_to_specifiers(value: str) -> str | None:
+    """Convert a Poetry version constraint to a PEP 440 specifier string.
+
+    Handles already-valid PEP 440, ``*`` (no constraint), caret (``^1.2``),
+    tilde (``~1.2``), and a bare version (which Poetry treats as caret).
+    Comma-separated clauses are AND-ed. Unions with ``||`` are not converted.
+    """
+
+    text = value.strip()
+    if not text or text == "*":
+        return None
+    if "||" in text:
+        return None
+    parts: list[str] = []
+    for raw_clause in text.split(","):
+        clause = raw_clause.strip()
+        if not clause or clause == "*":
+            continue
+        converted = _poetry_clause_to_specifier(clause)
+        if converted is None:
+            return None
+        parts.append(converted)
+    if not parts:
+        return None
+    combined = ",".join(parts)
+    try:
+        SpecifierSet(combined)
+    except InvalidSpecifier:
+        return None
+    return combined
+
+
+def _poetry_clause_to_specifier(clause: str) -> str | None:
+    text = clause.strip()
+    if text.startswith("^"):
+        return _poetry_caret(text[1:].strip())
+    if text.startswith("~") and not text.startswith("~="):
+        return _poetry_tilde(text[1:].strip())
+    if text.startswith("=") and not text.startswith("==") and not text.startswith("==="):
+        version = text[1:].strip()
+        if not version:
+            return None
+        return f"=={version}"
+    for prefix in ("===", "==", "!=", "<=", ">=", "~=", "<", ">"):
+        if text.startswith(prefix):
+            try:
+                SpecifierSet(text)
+            except InvalidSpecifier:
+                return None
+            return text
+    if re.match(r"^\d", text):
+        return _poetry_caret(text)
+    return None
+
+
+def _poetry_caret(version: str) -> str | None:
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return None
+    if parsed.epoch != 0:
+        return None
+    release = parsed.release + (0, 0, 0)
+    major, minor, patch = release[0], release[1], release[2]
+    if major > 0:
+        upper = f"{major + 1}.0.0"
+    elif minor > 0:
+        upper = f"0.{minor + 1}.0"
+    else:
+        upper = f"0.0.{patch + 1}"
+    return f">={version},<{upper}"
+
+
+def _poetry_tilde(version: str) -> str | None:
+    match = re.match(r"^(\d+)(?:\.(\d+))?(?:\.\d+)?", version)
+    if not match:
+        return None
+    try:
+        Version(version)
+    except InvalidVersion:
+        return None
+    major = int(match.group(1))
+    if match.group(2) is None:
+        return f">={version},<{major + 1}.0.0"
+    minor = int(match.group(2))
+    return f">={version},<{major}.{minor + 1}.0"
+
+
+def _poetry_requires_python(data: dict[str, object]) -> str | None:
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    value = metadata.get("python-versions")
+    if not isinstance(value, str):
+        return None
+    return poetry_constraint_to_specifiers(value)
+
+
+def _poetry_python_applies(constraint: object, env: dict[str, str] | None) -> bool:
+    if not isinstance(constraint, str) or env is None:
+        return True
+    spec = poetry_constraint_to_specifiers(constraint)
+    if spec is None:
+        return True
+    version = env.get("python_full_version") or env.get("python_version")
+    if not version:
+        return True
+    try:
+        return SpecifierSet(spec).contains(version, prereleases=True)
+    except InvalidSpecifier:
+        return True
+
+
+def _poetry_keep_markers(markers: object, env: dict[str, str] | None) -> bool:
+    """Keep a package if any of its (possibly per-group) markers apply."""
+
+    if env is None:
+        return True
+    if markers is None:
+        return True
+    if isinstance(markers, str):
+        if markers.strip() in {"", "*"}:
+            return True
+        return _keep_marker(markers, env)
+    if isinstance(markers, dict):
+        if not markers:
+            return True
+        texts = [value for value in markers.values() if isinstance(value, str)]
+        if not texts:
+            return True
+        return any(value.strip() in {"", "*"} or _keep_marker(value, env) for value in texts)
+    return True
+
+
+def _poetry_source(package: dict[str, object]) -> str:
+    source = package.get("source")
+    if not isinstance(source, dict):
+        return "registry"
+    kind = source.get("type")
+    if not isinstance(kind, str):
+        return "registry"
+    lowered = kind.lower()
+    if lowered in {"legacy", "pypi"}:
+        return "registry"
+    if lowered == "directory":
+        return "editable" if package.get("develop") else "path"
+    if lowered == "file":
+        return "path"
+    if lowered == "git":
+        return "git"
+    if lowered == "url":
+        return "url"
+    return lowered
+
+
+def _poetry_direct(package: dict[str, object]) -> DirectSource | None:
+    source = package.get("source")
+    if not isinstance(source, dict):
+        return None
+    kind = source.get("type")
+    url = source.get("url")
+    if not isinstance(kind, str) or not isinstance(url, str) or not url:
+        return None
+    lowered = kind.lower()
+    subdirectory = _optional_text(source.get("subdirectory"))
+    if lowered == "git":
+        revision = _optional_text(source.get("resolved_reference")) or _optional_text(
+            source.get("reference")
+        )
+        location = url[4:] if url.lower().startswith("git+") else url
+        return DirectSource("git", location, revision, subdirectory)
+    if lowered == "directory":
+        if package.get("develop") and url.replace("\\", "/").rstrip("/") == ".":
+            return None
+        return DirectSource("path", url, subdirectory=subdirectory)
+    if lowered == "file":
+        return DirectSource("path", url, subdirectory=subdirectory)
+    if lowered == "url":
+        location, embedded = _parse_url_reference(url)
+        return DirectSource("url", location, subdirectory=subdirectory or embedded)
+    return None
+
+
+def _poetry_metadata_files(metadata: dict[str, object], name: str) -> list[object] | None:
+    files = metadata.get("files")
+    if not isinstance(files, dict):
+        return None
+    if name in files and isinstance(files[name], list):
+        return files[name]
+    key = str(canonicalize_name(name))
+    for raw_name, value in files.items():
+        if str(canonicalize_name(str(raw_name))) == key and isinstance(value, list):
+            return value
+    return None
+
+
+def _poetry_file_entries(
+    package: dict[str, object], metadata: dict[str, object]
+) -> list[dict[str, object]] | None:
+    raw_files = package.get("files")
+    if raw_files is None:
+        raw_files = _poetry_metadata_files(metadata, str(package.get("name", "")))
+    if raw_files is None:
+        return None
+    if not isinstance(raw_files, list):
+        return None
+    return [entry for entry in raw_files if isinstance(entry, dict)]
+
+
+def _poetry_artifacts(
+    files: list[dict[str, object]], *, source_url: str | None
+) -> tuple[tuple[Artifact, ...], Artifact | None]:
+    wheels: list[Artifact] = []
+    sdist: Artifact | None = None
+    for entry in files:
+        filename = entry.get("file")
+        if not isinstance(filename, str) or not filename:
+            continue
+        url = None
+        if source_url is not None and _last_segment(source_url) == filename:
+            url = source_url
+        artifact = Artifact(filename=filename, url=url)
+        if filename.lower().endswith(".whl"):
+            wheels.append(artifact)
+        elif sdist is None:
+            sdist = artifact
+    return tuple(wheels), sdist
+
+
+def _load_poetry(path: Path, env: dict[str, str] | None) -> list[Pin]:
+    data = _load_toml(path)
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        raise LockfileError(f"{path}: missing the [metadata] table")
+    lock_version = metadata.get("lock-version")
+    if not _poetry_lock_supported(lock_version):
+        raise LockfileError(
+            f"{path}: unsupported lock-version {lock_version!r}; expected 1.x or 2.x"
+        )
+    raw_packages = data.get("package", [])
+    if raw_packages is None:
+        raw_packages = []
+    if not isinstance(raw_packages, list):
+        raise LockfileError(f"{path}: the package entry must be an array of tables")
+
+    pins: list[Pin] = []
+    for raw_package in raw_packages:
+        if not isinstance(raw_package, dict):
+            continue
+        if not _poetry_keep_markers(raw_package.get("markers"), env):
+            continue
+        if not _poetry_python_applies(raw_package.get("python-versions"), env):
+            continue
+        name = str(raw_package.get("name", ""))
+        version = raw_package.get("version")
+        source = _poetry_source(raw_package)
+        files = _poetry_file_entries(raw_package, metadata)
+        source_table = raw_package.get("source")
+        source_url: str | None = None
+        if (
+            source == "url"
+            and isinstance(source_table, dict)
+            and isinstance(source_table.get("url"), str)
+        ):
+            source_url = str(source_table["url"])
+        wheels: tuple[Artifact, ...] | None = None
+        sdist: Artifact | None = None
+        if files:
+            wheels, sdist = _poetry_artifacts(files, source_url=source_url)
+        marker_text: str | None = None
+        markers = raw_package.get("markers")
+        if isinstance(markers, str) and markers.strip() not in {"", "*"}:
+            marker_text = markers
+        elif isinstance(markers, dict):
+            values = [
+                value
+                for value in markers.values()
+                if isinstance(value, str) and value.strip() not in {"", "*"}
+            ]
+            if len(values) == 1:
+                marker_text = values[0]
+        pins.append(
+            Pin(
+                name=name,
+                version=str(version) if version is not None else None,
+                source=source,
+                wheels=wheels,
+                sdist=sdist,
+                marker=marker_text,
+                lockfile=str(path),
+                direct=_poetry_direct(raw_package),
             )
         )
     return pins

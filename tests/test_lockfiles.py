@@ -1,4 +1,4 @@
-"""Tests for uv, pylock and requirements lockfile readers."""
+"""Tests for uv, poetry, pylock and requirements lockfile readers."""
 
 from __future__ import annotations
 
@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from canibuild.lockfiles import LockfileError, build_policy, detect_format, load
+from canibuild.lockfiles import (
+    LockfileError,
+    build_policy,
+    detect_format,
+    load,
+    poetry_constraint_to_specifiers,
+    requires_python,
+)
 from canibuild.model import Artifact, DirectSource
 from canibuild.target import Target
 
@@ -27,6 +34,9 @@ def _windows_env():
 
 def test_detect_format() -> None:
     assert detect_format(Path("uv.lock")) == "uv.lock"
+    assert detect_format(Path("app.uv.lock")) == "uv.lock"
+    assert detect_format(Path("poetry.lock")) == "poetry.lock"
+    assert detect_format(Path("app.poetry.lock")) == "poetry.lock"
     assert detect_format(Path("pylock.toml")) == "pylock"
     assert detect_format(Path("pylock.ci.toml")) == "pylock"
     assert detect_format(Path("requirements.txt")) == "requirements"
@@ -446,3 +456,231 @@ def test_invalid_policy_toml_raises(tmp_path: Path) -> None:
 
     with pytest.raises(LockfileError):
         build_policy(lock)
+
+
+def test_poetry_parses_pins_sources_and_artifacts() -> None:
+    pins = load(FIXTURES / "poetry.lock")
+    by_name = _by_name(pins)
+
+    assert len(pins) == 12
+    alpha = by_name["alpha"]
+    assert alpha.version == "2.0.0"
+    assert alpha.source == "registry"
+    assert alpha.wheels == (Artifact(filename="alpha-2.0.0-py3-none-any.whl"),)
+    assert alpha.sdist == Artifact(filename="alpha-2.0.0.tar.gz")
+
+    sdist_only = by_name["sdist-only"]
+    assert sdist_only.wheels == ()
+    assert sdist_only.sdist == Artifact(filename="sdist_only-1.2.3.tar.gz")
+
+    winonly = by_name["winonly"]
+    assert winonly.marker == 'sys_platform == "win32"'
+    assert winonly.wheels is not None
+    assert winonly.wheels[0].filename == "winonly-0.5.0-cp313-cp313-win_amd64.whl"
+
+    assert by_name["devpkg"].source == "registry"
+    assert by_name["extrapkg"].sdist == Artifact(filename="extrapkg-4.0.0.tar.gz")
+    assert by_name["extrapkg"].wheels == ()
+    assert by_name["extrapkg"].marker == 'extra == "pretty"'
+
+    gitpkg = by_name["gitpkg"]
+    assert gitpkg.source == "git"
+    assert gitpkg.wheels is None
+    assert gitpkg.sdist is None
+    assert gitpkg.direct == DirectSource(
+        "git", "https://github.com/example/gitpkg.git", "abc123def456", "pkg"
+    )
+
+    localpkg = by_name["localpkg"]
+    assert localpkg.source == "editable"
+    assert localpkg.direct == DirectSource("path", "vendor/localpkg")
+
+    archivepkg = by_name["archivepkg"]
+    assert archivepkg.source == "url"
+    assert archivepkg.sdist == Artifact(
+        filename="archivepkg-1.0.0.tar.gz",
+        url="https://files.example/archivepkg-1.0.0.tar.gz",
+    )
+    assert archivepkg.direct == DirectSource("url", "https://files.example/archivepkg-1.0.0.tar.gz")
+
+    filepkg = by_name["filepkg"]
+    assert filepkg.source == "path"
+    assert filepkg.sdist == Artifact(filename="filepkg-1.0.0.tar.gz")
+    assert filepkg.direct == DirectSource("path", "vendor/filepkg-1.0.0.tar.gz")
+
+    legacyidx = by_name["legacyidx"]
+    assert legacyidx.source == "registry"
+    assert legacyidx.direct is None
+    assert legacyidx.wheels == (Artifact(filename="legacyidx-1.0.0-py3-none-any.whl"),)
+
+    assert by_name["hgpkg"].source == "hg"
+    assert by_name["hgpkg"].direct is None
+
+    assert all(str(pin.lockfile) == str(FIXTURES / "poetry.lock") for pin in pins)
+
+
+def test_poetry_keeps_dev_and_extra_and_prunes_markers_and_python() -> None:
+    linux_pins = load(FIXTURES / "poetry.lock", _linux_env())
+    linux_names = {pin.name for pin in linux_pins}
+
+    assert "winonly" not in linux_names
+    assert "oldpython" not in linux_names
+    assert {"alpha", "devpkg", "extrapkg", "gitpkg", "sdist-only"} <= linux_names
+
+    windows_names = {pin.name for pin in load(FIXTURES / "poetry.lock", _windows_env())}
+    assert "winonly" in windows_names
+    assert "devpkg" in windows_names
+    assert "extrapkg" in windows_names
+    assert "oldpython" not in windows_names
+
+
+def test_poetry_requires_python() -> None:
+    assert requires_python(FIXTURES / "poetry.lock") == ">=3.10"
+    assert requires_python(FIXTURES / "uv.lock") == ">=3.10"
+    assert requires_python(FIXTURES / "requirements.txt") is None
+
+
+def test_poetry_constraint_conversion() -> None:
+    assert poetry_constraint_to_specifiers("*") is None
+    assert poetry_constraint_to_specifiers(">=3.10") == ">=3.10"
+    assert poetry_constraint_to_specifiers("^3.10") == ">=3.10,<4.0.0"
+    assert poetry_constraint_to_specifiers("^0.2.3") == ">=0.2.3,<0.3.0"
+    assert poetry_constraint_to_specifiers("^0.0.3") == ">=0.0.3,<0.0.4"
+    assert poetry_constraint_to_specifiers("~3.10") == ">=3.10,<3.11.0"
+    assert poetry_constraint_to_specifiers("~1.2.3") == ">=1.2.3,<1.3.0"
+    assert poetry_constraint_to_specifiers("~1") == ">=1,<2.0.0"
+    assert poetry_constraint_to_specifiers("=3.10") == "==3.10"
+    assert poetry_constraint_to_specifiers("==1.3.4") == "==1.3.4"
+    assert poetry_constraint_to_specifiers(">=3.10,<3.13") == ">=3.10,<3.13"
+    assert poetry_constraint_to_specifiers("^3.10 || ^3.11") is None
+    assert poetry_constraint_to_specifiers("3.10") == ">=3.10,<4.0.0"
+
+
+def test_poetry_requires_python_converts_caret(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(
+        '[[package]]\nname = "alpha"\nversion = "1.0.0"\n'
+        "files = []\n"
+        '[metadata]\nlock-version = "2.0"\npython-versions = "^3.10"\n'
+        'content-hash = "abcd"\n'
+    )
+    assert requires_python(lock) == ">=3.10,<4.0.0"
+
+
+def test_poetry_rejects_unknown_or_missing_lock_version(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text('[metadata]\nlock-version = "3.0"\npackage = []\n')
+    with pytest.raises(LockfileError, match="unsupported lock-version"):
+        load(lock)
+
+    lock.write_text("package = []\n")
+    with pytest.raises(LockfileError, match="missing the \\[metadata\\] table"):
+        load(lock)
+
+    lock.write_text('[metadata]\npython-versions = "*"\npackage = []\n')
+    with pytest.raises(LockfileError, match="unsupported lock-version"):
+        load(lock)
+
+
+def test_poetry_reads_metadata_files_from_lock_version_1_1(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(
+        "[[package]]\n"
+        'name = "Alpha"\n'
+        'version = "2.0.0"\n'
+        'category = "main"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        "[[package]]\n"
+        'name = "devpkg"\n'
+        'version = "3.0.0"\n'
+        'category = "dev"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        "[[package]]\n"
+        'name = "gitpkg"\n'
+        'version = "0.1.0"\n'
+        'category = "main"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        "[package.source]\n"
+        'type = "git"\n'
+        'url = "https://example.test/repo.git"\n'
+        'reference = "v1"\n'
+        "[metadata]\n"
+        'lock-version = "1.1"\n'
+        'python-versions = "^3.9"\n'
+        'content-hash = "abcd"\n'
+        "[metadata.files]\n"
+        "alpha = [\n"
+        '    {file = "alpha-2.0.0-py3-none-any.whl", hash = "sha256:aaa"},\n'
+        '    {file = "alpha-2.0.0.tar.gz", hash = "sha256:bbb"},\n'
+        "]\n"
+        "devpkg = [\n"
+        '    {file = "devpkg-3.0.0.tar.gz", hash = "sha256:ccc"},\n'
+        "]\n"
+    )
+
+    pins = _by_name(load(lock, _linux_env()))
+
+    assert pins["Alpha"].wheels == (Artifact(filename="alpha-2.0.0-py3-none-any.whl"),)
+    assert pins["Alpha"].sdist == Artifact(filename="alpha-2.0.0.tar.gz")
+    assert pins["devpkg"].sdist == Artifact(filename="devpkg-3.0.0.tar.gz")
+    assert pins["devpkg"].wheels == ()
+    assert pins["gitpkg"].source == "git"
+    assert pins["gitpkg"].direct == DirectSource("git", "https://example.test/repo.git", "v1")
+    assert requires_python(lock) == ">=3.9,<4.0.0"
+
+
+def test_poetry_marker_table_keeps_package_if_any_group_matches(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(
+        "[[package]]\n"
+        'name = "mixed"\n'
+        'version = "1.0.0"\n'
+        "optional = false\n"
+        'python-versions = "*"\n'
+        'groups = ["main", "dev"]\n'
+        "markers = {main = \"sys_platform == 'win32'\", dev = \"sys_platform == 'linux'\"}\n"
+        'files = [{file = "mixed-1.0.0.tar.gz", hash = "sha256:aaa"}]\n'
+        "[metadata]\n"
+        'lock-version = "2.1"\n'
+        'python-versions = "*"\n'
+    )
+
+    assert any(pin.name == "mixed" for pin in load(lock, _linux_env()))
+    assert any(pin.name == "mixed" for pin in load(lock, _windows_env()))
+
+
+def test_poetry_policy_ignores_tool_uv(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text('package = []\n[metadata]\nlock-version = "2.1"\npython-versions = "*"\n')
+    (tmp_path / "pyproject.toml").write_text("[tool.uv]\nno-binary = true\n")
+
+    policy = build_policy(lock)
+
+    assert policy.no_binary_all is False
+    assert policy.describe() is None
+
+
+def test_poetry_empty_package_list_is_ok(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text('[metadata]\nlock-version = "1.0"\npython-versions = "*"\n')
+    assert load(lock) == []
+
+
+def test_poetry_directory_root_has_no_direct_source(tmp_path: Path) -> None:
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(
+        "[[package]]\n"
+        'name = "root"\n'
+        'version = "0.1.0"\n'
+        "develop = true\n"
+        'source = {type = "directory", url = "."}\n'
+        "[metadata]\n"
+        'lock-version = "2.0"\n'
+        'python-versions = "*"\n'
+    )
+    pin = load(lock)[0]
+    assert pin.source == "editable"
+    assert pin.direct is None

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `poetry.lock` is a first-class input, alongside `uv.lock`, `pylock.toml` and
+  requirements files. Lock versions 1.x and 2.x are supported. Git, directory,
+  file and URL sources, package markers (including 2.1 per-group marker tables)
+  and `python-versions` are handled; `content-hash` is not verified. The GitHub
+  Action and pre-commit hook discover `poetry.lock` by default, and findings
+  from a Poetry lock get Poetry fixes.
+- Exact pins declared only in `[tool.poetry.dependencies]` are followed with
+  the same one-level `via` rules as `[project].dependencies`. A bare Poetry
+  version is a caret range, not an exact pin.
+
 ## 0.9.5 (2026-12-05)
 
 - When the index omits `Requires-Dist`, exact pins are read from the chosen

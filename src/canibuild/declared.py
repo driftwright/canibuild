@@ -15,9 +15,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from .lockfiles import poetry_constraint_to_specifiers
 from .sdist import MAX_FILE_SIZE, SdistInfo
 
 
@@ -124,6 +126,95 @@ def _project_dependencies(pyproject: dict[str, object]) -> tuple[str, ...] | Non
     return tuple(str(item) for item in dependencies)
 
 
+def _specifiers_to_python_marker(spec: str) -> str | None:
+    try:
+        spec_set = SpecifierSet(spec)
+    except InvalidSpecifier:
+        return None
+    parts = [f'python_full_version {item.operator} "{item.version}"' for item in spec_set]
+    return " and ".join(parts) if parts else None
+
+
+def _combine_markers(*markers: str | None) -> str | None:
+    parts = [marker.strip() for marker in markers if marker and marker.strip()]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    return " and ".join(f"({part})" for part in parts)
+
+
+def _poetry_dep_to_requirement(name: str, value: object) -> list[str]:
+    """Return PEP 508 requirements for one Poetry dependency entry."""
+
+    if canonicalize_name(name) == "python":
+        return []
+    if isinstance(value, list):
+        requirements: list[str] = []
+        for item in value:
+            requirements.extend(_poetry_dep_to_requirement(name, item))
+        return requirements
+    extras: tuple[str, ...] = ()
+    markers: str | None = None
+    python: str | None = None
+    version: str | None = None
+    if isinstance(value, str):
+        version = value
+    elif isinstance(value, dict):
+        if any(key in value for key in ("git", "path", "url", "develop")):
+            return []
+        if value.get("optional") is True:
+            return []
+        raw_version = value.get("version")
+        if isinstance(raw_version, str):
+            version = raw_version
+        raw_extras = value.get("extras")
+        if isinstance(raw_extras, list):
+            extras = tuple(item for item in raw_extras if isinstance(item, str) and item)
+        raw_markers = value.get("markers")
+        if isinstance(raw_markers, str) and raw_markers.strip():
+            markers = raw_markers.strip()
+        raw_python = value.get("python")
+        if isinstance(raw_python, str) and raw_python.strip():
+            python = raw_python.strip()
+    else:
+        return []
+    if version is None or not version.strip():
+        return []
+    specifier = poetry_constraint_to_specifiers(version)
+    if specifier is None:
+        return []
+    extra_suffix = f"[{','.join(extras)}]" if extras else ""
+    python_marker = None
+    if python is not None:
+        python_spec = poetry_constraint_to_specifiers(python)
+        if python_spec is not None:
+            python_marker = _specifiers_to_python_marker(python_spec)
+    marker = _combine_markers(markers, python_marker)
+    requirement = f"{name}{extra_suffix}{specifier}"
+    if marker:
+        requirement = f"{requirement}; {marker}"
+    return [requirement]
+
+
+def _poetry_dependencies(pyproject: dict[str, object]) -> tuple[str, ...] | None:
+    tool = pyproject.get("tool")
+    if not isinstance(tool, dict):
+        return None
+    poetry = tool.get("poetry")
+    if not isinstance(poetry, dict):
+        return None
+    dependencies = poetry.get("dependencies")
+    if not isinstance(dependencies, dict):
+        return None
+    items: list[str] = []
+    for name, value in dependencies.items():
+        if not isinstance(name, str):
+            continue
+        items.extend(_poetry_dep_to_requirement(name, value))
+    return tuple(items)
+
+
 def _setup_cfg_install_requires(text: str) -> tuple[str, ...] | None:
     parser = configparser.ConfigParser(interpolation=None)
     try:
@@ -216,6 +307,9 @@ def from_sdist(info: SdistInfo) -> tuple[str, ...]:
                 return parsed
     if info.pyproject is not None:
         parsed = _project_dependencies(info.pyproject)
+        if parsed is not None:
+            return parsed
+        parsed = _poetry_dependencies(info.pyproject)
         if parsed is not None:
             return parsed
     setup_cfg = info.files.get("setup.cfg")

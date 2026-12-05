@@ -9,7 +9,7 @@ inputs:
   lockfiles:
     description: >-
       Lockfiles to check, separated by spaces or newlines. When empty, checks every uv.lock,
-      pylock*.toml and requirements*.txt in working-directory (not recursive).
+      poetry.lock, pylock*.toml and requirements*.txt in working-directory (not recursive).
     default: ""
   working-directory:
     description: Directory the lockfile paths are relative to.

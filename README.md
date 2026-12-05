@@ -147,7 +147,8 @@ For example, `pygame==2.6.1` on 3.15 (it calls `PyWeakref_GetObject` in
 Dependencies that installers fetch directly are always built from source, so canibuild
 checks them with the same rules:
 
-- **git** (`source = { git = ... }` in `uv.lock`, `vcs` in `pylock.toml`,
+- **git** (`source = { git = ... }` in `uv.lock`, `[package.source] type = "git"` in
+  `poetry.lock`, `vcs` in `pylock.toml`,
   `name @ git+https://...@rev` or `-e git+...` in requirements): fetched with
   `git fetch --depth 1` at the locked commit (or the branch or tag the requirement names),
   with hooks disabled and no submodules, then read like an sdist. Checkouts of a pinned
@@ -155,7 +156,8 @@ checks them with the same rules:
   says which commit was checked.
 - **path** (`directory`, `path` and non-root `editable` sources, `./dir`, `file:` URLs):
   the local directory or archive is read in place, relative to the lockfile.
-- **URL** (`source = { url = ... }`, `archive` in `pylock.toml`, `name @ https://...`):
+- **URL** (`source = { url = ... }`, `[package.source] type = "url"` in `poetry.lock`,
+  `archive` in `pylock.toml`, `name @ https://...`):
   sdists are downloaded and read; a wheel URL is only checked against the target's tags.
 
 Findings for these show where the code came from, and `--verify` builds them from the same
@@ -193,7 +195,9 @@ none) and the setuptools releases on PyPI, so a package that already caps
 Packages already in the input are also checked for exact pins they declare.
 `Requires-Dist` is taken from the index when it has it, otherwise from the chosen
 wheel's METADATA, and only then from the sdist (`PKG-INFO`, `[project].dependencies`,
-or `install_requires` in `setup.cfg` or `setup.py`). `xmlmerge==1.1.4` pins
+`[tool.poetry.dependencies]`, or `install_requires` in `setup.cfg` or `setup.py`).
+A bare Poetry version such as `1.3.4` means `^1.3.4`, not an exact pin; only
+`==` / `===` / `=` are followed. `xmlmerge==1.1.4` pins
 `pandas==1.3.4`; even when xmlmerge itself has a wheel, canibuild inspects that
 pandas release and reports the finding as coming via xmlmerge, not as a direct
 requirement. Unpinned ranges, extras, and anything those declared packages themselves
@@ -202,8 +206,8 @@ depend on are not followed. A lockfile still gives the full tree.
 ## Fixes
 
 Every finding comes with fixes for the tool that matches your lockfile (`uv.lock` gets
-uv, `pylock.toml` and requirements files get pip and `uv pip`). Pass `--tool` to choose
-(`uv`, `uv-pip`, `pip`, `poetry` or `all`).
+uv, `poetry.lock` gets Poetry, `pylock.toml` and requirements files get pip and `uv pip`).
+Pass `--tool` to choose (`uv`, `uv-pip`, `pip`, `poetry` or `all`).
 
 | Tool | Fix for a build that needs `setuptools<82` |
 | --- | --- |
@@ -358,13 +362,24 @@ canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
                               [--cache-dir DIR] [--no-cache] [-v]
 ```
 
-- `LOCKFILE`: one or more of `uv.lock`, `pylock.toml` (or `pylock.NAME.toml`), or a requirements file.
+- `LOCKFILE`: one or more of `uv.lock`, `poetry.lock`, `pylock.toml` (or `pylock.NAME.toml`),
+  or a requirements file.
   Requirements files may include other files with `-r`. Unpinned requirements are checked
   at the newest release that matches and supports the target Python.
+  `poetry.lock` files with `lock-version` 1.x or 2.x are supported (Poetry writes 2.1
+  today). Every group is checked, including dev and optional extras. Package markers (a
+  string, or a 2.1 table of per-group markers) are applied when a target is given; a
+  package is kept if any group's marker matches. `python-versions` on a package is applied
+  when it can be expressed as a PEP 440 specifier. Git, directory, file and URL sources
+  are handled like the other formats; Mercurial, Subversion and Bazaar sources are listed
+  as not checked. `content-hash` is not verified. Locks without a `lock-version`, or with
+  version 3 or newer, are rejected.
 - `--python`: the target Python, such as `3.12`, `3.15`, or `3.14t` for a free-threaded
   build. Defaults to the running interpreter, or
-  to the oldest version a `uv.lock` or `pylock.toml` allows when the running one is outside
-  its `requires-python`.
+  to the oldest version a `uv.lock`, `poetry.lock` or `pylock.toml` allows when the running
+  one is outside its `requires-python`. For `poetry.lock`, `metadata.python-versions` is
+  used when it can be converted to PEP 440 (including caret and tilde constraints, but
+  not unions with `||`).
 - `--platform`: `linux-x86_64`, `linux-aarch64`, `musllinux-x86_64`, `musllinux-aarch64`,
   `macos-arm64`, `macos-x86_64`, `windows-amd64`, `windows-arm64`, `windows-x86`, or a raw
   platform tag such as `manylinux_2_28_x86_64`. Defaults to the current machine.
@@ -388,7 +403,7 @@ cache directory (`~/.cache/canibuild` on Linux, or `$CANIBUILD_CACHE_DIR`).
 - uses: actions/checkout@v4
 - uses: driftwright/canibuild@v0.9.5
   with:
-    lockfiles: uv.lock          # default: every uv.lock, pylock*.toml, requirements*.txt
+    lockfiles: uv.lock          # default: every uv.lock, poetry.lock, pylock*.toml, requirements*.txt
     python: "3.12"              # default: as for --python below
     # platform: linux-x86_64    # default: the runner
     # fail-on: error            # error, warning or never
@@ -423,8 +438,8 @@ repos:
         # args: [--python, "3.12"]
 ```
 
-The hook runs when `uv.lock`, a `pylock*.toml` or a `requirements*.txt` changes, and needs
-network access to PyPI.
+The hook runs when `uv.lock`, `poetry.lock`, a `pylock*.toml` or a `requirements*.txt`
+changes, and needs network access to PyPI.
 
 ## Limits
 
@@ -437,7 +452,7 @@ network access to PyPI.
   problems (thread safety, `Py_mod_gil`) and C files over 512 KiB are not inspected.
 - Requirements files and lockfiles are not resolved: only the packages they list, plus
   one level of exact pins those packages declare, are checked. Unpinned ranges and deeper
-  dependencies are not followed. Use a lockfile (`uv.lock`, `pylock.toml`, or
+  dependencies are not followed. Use a lockfile (`uv.lock`, `poetry.lock`, `pylock.toml`, or
   `pip-compile` output) for the full tree.
 
 ## License
