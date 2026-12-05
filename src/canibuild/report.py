@@ -76,7 +76,7 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
         summary += f", {built} of {len(tried)} source {noun} worked"
         partial = tried.count("builds-without-extension")
         if partial:
-            summary += f", {partial} without its C extension"
+            summary += f", {partial} built without its C extension"
 
     lines = [
         f"canibuild: {report.lockfile} for {report.target}",

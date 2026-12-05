@@ -35,6 +35,9 @@ inputs:
   verify:
     description: Build each flagged sdist in a throwaway environment to confirm the prediction.
     default: "false"
+  verify-jobs:
+    description: "Builds to run at once with verify. Empty uses half the runner's CPUs, at most 4."
+    default: ""
   version:
     description: >-
       canibuild version to run, e.g. 0.2.0. Empty runs the code of the action ref you pinned.
@@ -61,6 +64,7 @@ runs:
         CANIBUILD_FAIL_ON: ${{ inputs.fail-on }}
         CANIBUILD_TOOL: ${{ inputs.tool }}
         CANIBUILD_VERIFY: ${{ inputs.verify }}
+        CANIBUILD_VERIFY_JOBS: ${{ inputs.verify-jobs }}
         CANIBUILD_NO_BINARY: ${{ inputs.no-binary }}
         CANIBUILD_NO_BUILD: ${{ inputs.no-build }}
         CANIBUILD_VERSION: ${{ inputs.version }}

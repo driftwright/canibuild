@@ -92,7 +92,10 @@ import in a branch that a pip/uv build never takes is ignored too: a test on `sy
 for a command other than the ones setuptools' build backend runs (`egg_info`,
 `dist_info`, `bdist_wheel`, `sdist`, `editable_wheel`), directly or through a helper
 like pygame's `consume_arg("cython")`, or a check for a file the sdist doesn't contain
-(`os.path.exists`, `glob.glob`), followed through simple flag variables. pygame 2.6.1,
+(`os.path.exists`, `glob.glob`, `Path.exists()`), followed through simple flag variables
+and through paths built from the setup script's own location
+(`HERE = os.path.dirname(os.path.abspath(__file__))`, `os.path.join(HERE, ...)`,
+`Path(__file__).parent / ...`). pygame 2.6.1,
 for example, only imports Cython when its generated C files are missing, and msilib for
 `bdist_msi`. When a condition can't be worked out, the import is reported as before.
 Packages that build from source with no known problem are listed as such, with a note
@@ -235,15 +238,24 @@ Each finding gets one of these results:
 | `timeout` | No result within `--verify-timeout` seconds (default 900). |
 | `skipped` | uv isn't installed, the target platform isn't this machine (the detail names both), or uv couldn't create an environment for the target Python. |
 | `builds` | For `no-wheel-for-python`: the sdist built on the target Python. It stays a warning, since the install still needs a compiler. |
+| `builds-without-extension` | For `no-wheel-for-python`: the build finished, but the installed package has no compiled modules although its wheels for other Pythons do. The build's reason is shown when it printed one, such as a missing header followed by "falling back to pure Python". |
 | `fails` | For `no-wheel-for-python`: the source build failed; the first error it printed is shown, and the finding becomes an error. |
 
 For example, msgpack 1.1.0 and numpy 1.26.4 build from source on 3.15 but fail on
 free-threaded 3.14t (`unknown type name '__pyx_vectorcallfunc'` and `'PyObject' has no
-member named 'ob_refcnt'`). "Builds" only means the build finished: a package with an
-optional extension, such as PyYAML 6.0.1, may quietly install without it.
+member named 'ob_refcnt'`). PyYAML 6.0.1 on 3.15 without the libyaml headers installs,
+but as pure Python:
 
-Builds run one at a time, so `--verify` takes as long as the flagged builds do; large
-native packages can take minutes. uv may download the target Python if it isn't installed.
+```
+pyyaml 6.0.1: has compiled wheels for cp36m, cp37m, cp38, cp39, cp310, cp311, cp312 but none for CPython 3.15 on linux-x86_64; pip/uv will build it from the sdist
+  verified: builds-without-extension (yaml/_yaml.h:2:10: fatal error: yaml.h: No such file or directory; Error compiling module, falling back to pure Python (installed with no compiled modules, though its wheels for other Pythons have them))
+```
+
+A package that builds some of its extensions and skips others still shows as `builds`.
+
+Builds run in parallel, `--verify-jobs` at a time (default: half the CPUs, at most 4);
+output keeps the report's order whichever build finishes first. Large native packages
+can take minutes. uv may download the target Python if it isn't installed.
 Missing-file and not-checked findings are not built.
 
 ## Tested on real lockfiles
@@ -276,7 +288,8 @@ The lockfiles, their commits and the per-package results are in
 canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
                               [--fail-on error|warning|never] [--tool TOOL] [--jobs N]
                               [--no-binary PKGS] [--no-build PKGS]
-                              [--verify] [--verify-timeout SECONDS] [--json-report PATH]
+                              [--verify] [--verify-timeout SECONDS] [--verify-jobs N]
+                              [--json-report PATH]
                               [--cache-dir DIR] [--no-cache] [-v]
 ```
 
@@ -295,7 +308,8 @@ canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
 - `--json-report PATH`: also write the JSON report, always as a list, while printing text.
 - `--no-binary`, `--no-build`: force or forbid source builds (see above); added to the
   settings found in the project's files.
-- `--verify`, `--verify-timeout`: build flagged sdists to confirm the findings (see above).
+- `--verify`, `--verify-timeout`, `--verify-jobs`: build flagged sdists to confirm the
+  findings (see above).
 - `--fail-on`: exit with 1 on errors (the default), on warnings too, or never.
   With several lockfiles, the run fails if any of them does. Usage errors and unreadable
   lockfiles exit with 2.
@@ -317,6 +331,7 @@ or `$CANIBUILD_CACHE_DIR`).
     # no-binary: ":all:"        # build these from source even when a wheel exists
     # no-build: numpy           # these must install from a wheel
     # verify: "true"            # build flagged sdists to confirm the findings
+    # verify-jobs: "2"          # builds at once (default: half the CPUs, at most 4)
 ```
 
 The action installs uv, runs canibuild with the code of the tag you pinned (or the PyPI

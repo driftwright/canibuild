@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- `--verify` reports `builds-without-extension` when a `no-wheel-for-python` package
+  builds but installs with no compiled modules, while its wheels for other Pythons have
+  them. The detail gives the build's reason when it printed one, such as PyYAML 6.0.1's
+  `fatal error: yaml.h: No such file or directory` and "falling back to pure Python".
+- The setup.py branch check follows paths built from the script's own location:
+  `HERE = os.path.dirname(os.path.abspath(__file__))`, `os.path.join(HERE, ...)`,
+  `Path(__file__).parent / ...`, and `.exists()`, `.is_file()`, `.is_dir()` on them, so
+  an import behind such a check is ignored when the build can't reach it.
+- `--verify` runs builds in parallel: `--verify-jobs N`, by default half the CPUs and at
+  most 4. Output stays in the report's order. The action has a `verify-jobs` input.
+
 ## 0.5.0 (2026-12-05)
 
 - `--verify` builds packages with a `no-wheel-for-python` warning on the target Python
