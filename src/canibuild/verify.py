@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from .headers import header_hint
 from .model import Finding, Report, Severity, Verification
 from .target import Target, _current_platform
 
@@ -32,6 +33,8 @@ _FALLBACK_MARKERS = re.compile(
     re.IGNORECASE,
 )
 _EXTENSION_SUFFIXES = (".so", ".pyd")
+# Results whose build log may name a missing system header worth a hint.
+_UNSUCCESSFUL = {"confirmed", "fails-differently", "fails", "builds-without-extension"}
 # uv's own summary lines, which come before the backend's output.
 _UV_WRAPPER = re.compile(r"^\s*(?:error: Failed to (?:build|download)|cause:|hint:|help:|×|╰─▶)")
 _EXPECTED_TEXT = {
@@ -360,6 +363,8 @@ def _verify_group(
             verification = _classify(finding, result, timeout)
             if finding.rule in _BUILD_ONLY_RULES:
                 verification = _check_extension(verification, result, venv, package)
+            if verification.status in _UNSUCCESSFUL:
+                verification = replace(verification, hint=header_hint(result.output))
             if verification.status == "confirmed":
                 verification = _try_fix(
                     finding,

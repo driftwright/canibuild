@@ -98,6 +98,8 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
         if finding.verification is not None:
             verification = finding.verification
             lines.append(f"  verified: {verification.status} ({verification.detail})")
+            if verification.hint:
+                lines.append(f"  hint: {verification.hint}")
             if verification.fix_builds is not None and verification.fix:
                 outcome = "builds" if verification.fix_builds else "still fails"
                 if not verification.fix_builds and verification.fix_detail:
@@ -173,6 +175,7 @@ def render_json(report: Report) -> str:
                         "fix_builds": finding.verification.fix_builds,
                         "fix": finding.verification.fix,
                         "fix_detail": finding.verification.fix_detail,
+                        "hint": finding.verification.hint,
                     }
                     if finding.verification is not None
                     else None

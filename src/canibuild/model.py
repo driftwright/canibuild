@@ -191,7 +191,8 @@ class Verification:
     "fails", with the first error as the detail.
     ``fix_builds`` is whether the build succeeds with the fix described by ``fix``, such as
     "setuptools<82 in the build" (None when no fix was tried); ``fix_detail`` is the error
-    line when it still fails.
+    line when it still fails. ``hint`` names the system package to install when the
+    compiler reported a well-known header missing.
     """
 
     status: str
@@ -199,6 +200,7 @@ class Verification:
     fix_builds: bool | None = None
     fix: str | None = None
     fix_detail: str = ""
+    hint: str = ""
 
 
 @dataclass(frozen=True)

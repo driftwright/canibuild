@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from canibuild import verify as verify_module
+from canibuild.headers import header_hint
 from canibuild.model import Finding, Report, Severity
 from canibuild.target import Target
 from canibuild.verify import RunResult, verify
@@ -317,6 +318,7 @@ def test_build_that_drops_its_optional_extension_is_reported() -> None:
         "yaml/_yaml.h:2:10: fatal error: yaml.h: No such file or directory; "
         "Error compiling module, falling back to pure Python"
     )
+    assert verification.hint == header_hint(PYYAML_LOG)
     assert result.findings[0].severity is Severity.WARNING
     assert "-v" in install_calls(runner)[0]
 
@@ -561,3 +563,31 @@ def test_default_jobs_is_half_the_cpus_capped_at_four(monkeypatch: pytest.Monkey
     for cpus, expected in [(None, 1), (1, 1), (2, 1), (4, 2), (8, 4), (64, 4)]:
         monkeypatch.setattr(verify_module.os, "cpu_count", lambda cpus=cpus: cpus)
         assert verify_module.default_jobs() == expected
+
+
+def test_failed_build_with_a_known_missing_header_gets_a_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(verify_module, "header_hint", lambda output: f"hint for {len(output)}")
+    log = "c/_cffi_backend.c:15:10: fatal error: ffi.h: No such file or directory"
+    runner = FakeRunner([RunResult(0, ""), RunResult(1, log)])
+    report = sample(make_finding("no-wheel-for-python", package="cffi", severity=Severity.WARNING))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "fails"
+    assert verification.hint == f"hint for {len(log)}"
+
+
+def test_successful_build_gets_no_hint() -> None:
+    runner = FakeRunner([RunResult(0, ""), RunResult(0, "fatal error: yaml.h: No such file")])
+    report = sample(make_finding("pkg-resources"))
+
+    result = verify(report, target(), runner=runner, uv="/usr/bin/uv")
+
+    verification = result.findings[0].verification
+    assert verification is not None
+    assert verification.status == "refuted"
+    assert verification.hint == ""

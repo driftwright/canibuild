@@ -185,5 +185,25 @@ def test_json_has_verification() -> None:
         "fix_builds": True,
         "fix": "setuptools<82 in the build",
         "fix_detail": "",
+        "hint": "",
     }
     assert payload["findings"][1]["verification"] is None
+
+
+def test_text_shows_the_header_hint() -> None:
+    finding = Finding(
+        package="pyyaml",
+        version="6.0.1",
+        severity=Severity.WARNING,
+        rule="no-wheel-for-python",
+        message="m",
+        verification=Verification(
+            "builds-without-extension",
+            "fatal error: yaml.h: No such file or directory",
+            hint="yaml.h is missing: install libyaml-dev (apt)",
+        ),
+    )
+
+    text = render_text(Report(lockfile="uv.lock", target="t", findings=[finding]))
+
+    assert "  hint: yaml.h is missing: install libyaml-dev (apt)\n" in text + "\n"
