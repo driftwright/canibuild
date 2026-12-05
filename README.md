@@ -108,6 +108,28 @@ checks them with the same rules:
 Findings for these show where the code came from, and `--verify` builds them from the same
 reference (`name @ git+URL@commit`), so a git build needs access to that git host.
 
+### Forcing or forbidding source builds
+
+Some projects build certain packages from source on purpose, or forbid source builds
+entirely. canibuild reads those settings and checks accordingly:
+
+| Setting | Where canibuild reads it | Effect |
+| --- | --- | --- |
+| no-binary | `[tool.uv]` `no-binary = true` / `no-binary-package = [...]` (pyproject.toml or uv.toml next to `uv.lock`); `[tool.uv.pip]` `no-binary = [...]`; `--no-binary` lines in requirements files; `--no-binary PKGS` on the command line | Wheels are ignored for those packages, so their sdists are inspected even when a wheel exists. |
+| no-build | `[tool.uv]` `no-build` / `no-build-package`; `[tool.uv.pip]` `no-build` and `only-binary`; `--only-binary` lines in requirements files; `--no-build PKGS` on the command line | A package with no matching wheel is an error (`no-build`), with the first newer release that has a wheel as the fix. |
+
+`PKGS` is a comma-separated list of names or `:all:`; requirements files also accept
+`:none:`, and later lines override earlier ones as in pip. A package named explicitly in
+one setting beats `:all:` in the other. The report shows the settings in effect and where
+they came from:
+
+```console
+$ canibuild examples/broken/requirements.txt --python 3.12 --no-build :all:
+canibuild: examples/broken/requirements.txt for CPython 3.12 on linux-x86_64
+2 packages checked, 0 build from source, 1 will fail, 0 may fail
+build settings: no-build: :all: (from --no-build)
+```
+
 The setuptools version a build would get is worked out from the sdist's own
 `build-system.requires` (or pip's and uv's default of `setuptools>=40.8.0` when it has
 none) and the setuptools releases on PyPI, so a package that already caps
@@ -209,6 +231,7 @@ The lockfiles, their commits and the per-package results are in
 ```
 canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
                               [--fail-on error|warning|never] [--tool TOOL] [--jobs N]
+                              [--no-binary PKGS] [--no-build PKGS]
                               [--verify] [--verify-timeout SECONDS] [--json-report PATH]
                               [--cache-dir DIR] [--no-cache] [-v]
 ```
@@ -225,6 +248,8 @@ canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
 - `--format json`: machine-readable output with every finding and fix (a list when you
   pass several lockfiles).
 - `--json-report PATH`: also write the JSON report, always as a list, while printing text.
+- `--no-binary`, `--no-build`: force or forbid source builds (see above); added to the
+  settings found in the project's files.
 - `--verify`, `--verify-timeout`: build flagged sdists to confirm the findings (see above).
 - `--fail-on`: exit with 1 on errors (the default), on warnings too, or never.
   With several lockfiles, the run fails if any of them does. Usage errors and unreadable
@@ -237,13 +262,15 @@ or `$CANIBUILD_CACHE_DIR`).
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: driftwright/canibuild@v0.2.0
+- uses: driftwright/canibuild@v0.3.0
   with:
     lockfiles: uv.lock          # default: every uv.lock, pylock*.toml, requirements*.txt
     python: "3.12"              # default: as for --python below
     # platform: linux-x86_64    # default: the runner
     # fail-on: error            # error, warning or never
     # tool: uv                  # tools to show fixes for
+    # no-binary: ":all:"        # build these from source even when a wheel exists
+    # no-build: numpy           # these must install from a wheel
     # verify: "true"            # build flagged sdists to confirm the findings
 ```
 
@@ -258,7 +285,7 @@ when `platform` is the runner's own.
 ```yaml
 repos:
   - repo: https://github.com/driftwright/canibuild
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: canibuild
         # args: [--python, "3.12"]
