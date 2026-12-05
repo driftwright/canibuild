@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## 0.7.0 (2026-12-05)
 
 - `--verify` compares a successful source build with the release's closest compiled
   wheel for this machine (read with HTTP range requests, so only its file list is
