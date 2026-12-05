@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import importlib
 import io
+import os
 import re
 import stat
 import sys
 import tarfile
 import zipfile
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 if sys.version_info >= (3, 11):
@@ -21,7 +22,20 @@ else:
 MAX_FILE_SIZE = 512 * 1024
 MAX_FILES = 400
 MAX_PYTHON_DEPTH = 3
+MAX_TREE_ENTRIES = 5000
 NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".pyx", ".f", ".f90", ".rs", ".cu"}
+SKIP_DIRECTORIES = {
+    ".git",
+    ".hg",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".tox",
+    ".nox",
+    "build",
+    "dist",
+}
 
 
 class SdistError(Exception):
@@ -36,6 +50,7 @@ class SdistInfo:
     build_backend: str | None
     files: dict[str, str]
     has_native_sources: bool
+    commit: str | None = None
 
     @property
     def setup_py(self) -> str | None:
@@ -121,35 +136,14 @@ def _parse_pyproject(data: bytes | None) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def inspect_sdist(data: bytes, filename: str) -> SdistInfo:
-    """Read an sdist archive and extract the metadata the rules need."""
-
-    first = _archive_kind(filename)
-    order = [first] if first else []
-    for kind in ("tar", "zip"):
-        if kind not in order:
-            order.append(kind)
-
-    entries: list[tuple[str, bytes | None]] | None = None
-    last_error: BaseException | None = None
-    for kind in order:
-        try:
-            entries = _read_entries(data, kind)
-        except (
-            tarfile.TarError,
-            zipfile.BadZipFile,
-            OSError,
-            EOFError,
-            ValueError,
-            RuntimeError,
-        ) as exc:
-            last_error = exc
-            continue
-        break
-    if entries is None:
-        raise SdistError(f"corrupt sdist: {filename}") from last_error
-
-    root = _project_root([path for path, _ in entries])
+def _build_info(
+    entries: list[tuple[str, bytes | None]],
+    filename: str,
+    subdirectory: str | None = None,
+    *,
+    strip_root: bool = True,
+) -> SdistInfo:
+    root = _project_root([path for path, _ in entries]) if strip_root else ""
     contents: dict[str, bytes | None] = {}
     for path, content in entries:
         if root:
@@ -158,6 +152,17 @@ def inspect_sdist(data: bytes, filename: str) -> SdistInfo:
                 continue
             path = path[len(prefix) :]
         contents[path] = content
+
+    if subdirectory:
+        prefix = subdirectory.replace("\\", "/").strip("/")
+        if root and prefix.startswith(root + "/"):
+            prefix = prefix[len(root) + 1 :]
+        if prefix:
+            contents = {
+                path[len(prefix) + 1 :]: content
+                for path, content in contents.items()
+                if path.startswith(prefix + "/")
+            }
 
     pyproject = _parse_pyproject(contents.get("pyproject.toml"))
     build_requires: list[str] | None = None
@@ -197,3 +202,72 @@ def inspect_sdist(data: bytes, filename: str) -> SdistInfo:
         files=files,
         has_native_sources=has_native_sources,
     )
+
+
+def inspect_sdist(data: bytes, filename: str, subdirectory: str | None = None) -> SdistInfo:
+    """Read an sdist archive and extract the metadata the rules need."""
+
+    first = _archive_kind(filename)
+    order = [first] if first else []
+    for kind in ("tar", "zip"):
+        if kind not in order:
+            order.append(kind)
+
+    entries: list[tuple[str, bytes | None]] | None = None
+    last_error: BaseException | None = None
+    for kind in order:
+        try:
+            entries = _read_entries(data, kind)
+        except (
+            tarfile.TarError,
+            zipfile.BadZipFile,
+            OSError,
+            EOFError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            last_error = exc
+            continue
+        break
+    if entries is None:
+        raise SdistError(f"corrupt sdist: {filename}") from last_error
+
+    return _build_info(entries, filename, subdirectory)
+
+
+def inspect_tree(root: Path) -> SdistInfo:
+    """Read a directory tree without following symlinks or running anything."""
+
+    root = Path(root)
+    entries: list[tuple[str, bytes | None]] = []
+    for current, directories, names in os.walk(root, followlinks=False):
+        directories[:] = [
+            name
+            for name in directories
+            if name not in SKIP_DIRECTORIES
+            and not name.endswith(".egg-info")
+            and not (Path(current) / name).is_symlink()
+        ]
+        for name in names:
+            if len(entries) >= MAX_TREE_ENTRIES:
+                break
+            if name.endswith(".egg-info"):
+                continue
+            path = Path(current) / name
+            if path.is_symlink():
+                continue
+            try:
+                relative = path.relative_to(root).as_posix()
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > MAX_FILE_SIZE:
+                entries.append((relative, None))
+                continue
+            try:
+                entries.append((relative, path.read_bytes()))
+            except OSError:
+                continue
+        if len(entries) >= MAX_TREE_ENTRIES:
+            break
+    return _build_info(entries, root.name, strip_root=False)

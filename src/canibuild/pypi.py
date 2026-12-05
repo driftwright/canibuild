@@ -98,6 +98,10 @@ class Index:
         self._lock = threading.Lock()
         self._releases: dict[str, dict[str, list[FileInfo]]] = {}
 
+    @property
+    def cache_dir(self) -> Path | None:
+        return self._cache_dir
+
     def releases(self, name: str) -> dict[str, list[FileInfo]]:
         """Return all files grouped by version, memoized per project name."""
 

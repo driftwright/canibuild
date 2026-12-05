@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
-from canibuild.sdist import SdistError, inspect_sdist
+from canibuild.sdist import MAX_FILE_SIZE, SdistError, inspect_sdist, inspect_tree
 
 Builder = Callable[[dict[str, str]], tuple[bytes, str]]
 
@@ -106,3 +107,32 @@ def test_unsafe_members_are_ignored(build_sdist: Builder) -> None:
 def test_corrupt_archive_raises_sdist_error() -> None:
     with pytest.raises(SdistError):
         inspect_sdist(b"this is not an archive", "broken.tar.gz")
+
+
+def test_inspect_tree_reads_metadata_and_skips_junk(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "setup.py").write_text("from setuptools import setup\n")
+    (root / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools>=61"]\nbuild-backend = "setuptools.build_meta"\n'
+    )
+    (root / "big.py").write_bytes(b"x" * (MAX_FILE_SIZE + 1))
+    for directory in (".git", "venv", "node_modules", "pkg-1.0.egg-info"):
+        (root / directory).mkdir()
+        (root / directory / "ignored.py").write_text("raise SystemExit\n")
+
+    info = inspect_tree(root)
+
+    assert info.setup_py == "from setuptools import setup\n"
+    assert info.build_requires == ["setuptools>=61"]
+    assert info.build_backend == "setuptools.build_meta"
+    assert "pkg/__init__.py" in info.files
+    assert "big.py" not in info.files
+    assert all(
+        ".git" not in path
+        and "venv" not in path
+        and "node_modules" not in path
+        and "egg-info" not in path
+        for path in info.files
+    )

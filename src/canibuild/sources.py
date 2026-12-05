@@ -1,0 +1,229 @@
+"""Fetch direct git, path and URL dependencies without running their code."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from .model import DirectSource, Pin
+from .pypi import Index
+from .sdist import SdistInfo, inspect_sdist, inspect_tree
+
+
+class SourceError(Exception):
+    """A direct source could not be fetched or read."""
+
+
+GitRunner = Callable[[list[str], Path], None]
+
+
+def _default_git(argv: list[str], cwd: Path) -> str:
+    if shutil.which("git") is None:
+        raise SourceError("git is not installed")
+    environment = dict(os.environ)
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        completed = subprocess.run(
+            argv,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=300,
+            env=environment,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SourceError(str(exc)) from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise SourceError(detail or f"git exited with status {completed.returncode}")
+    return completed.stdout
+
+
+def _last_segment(value: str) -> str:
+    path = unquote(urlsplit(value).path)
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _is_full_commit(revision: str | None) -> bool:
+    return bool(revision and re.fullmatch(r"[0-9a-fA-F]{40}", revision))
+
+
+def _subdirectory(root: Path, subdirectory: str | None) -> Path:
+    if not subdirectory:
+        return root
+    relative = subdirectory.replace("\\", "/").strip("/")
+    target = (root / relative).resolve()
+    base = root.resolve()
+    if not target.is_relative_to(base):
+        raise SourceError(f"subdirectory escapes the source: {subdirectory}")
+    return target
+
+
+def fetch_git(
+    url: str,
+    revision: str | None,
+    dest: Path,
+    *,
+    run: GitRunner | None = None,
+) -> str:
+    """Check out a git revision into dest and return the commit."""
+
+    runner: Callable[[list[str], Path], Any] = run if run is not None else _default_git
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    hooks = Path(tempfile.mkdtemp(prefix="canibuild-hooks-"))
+    try:
+        runner(["git", "init", "-q", str(dest)], dest.parent)
+        runner(["git", "-C", str(dest), "remote", "add", "origin", url], dest.parent)
+
+        wanted = revision or "HEAD"
+        shallow = [
+            "git",
+            "-C",
+            str(dest),
+            "-c",
+            f"core.hooksPath={hooks}",
+            "fetch",
+            "-q",
+            "--depth",
+            "1",
+            "--no-tags",
+            "origin",
+            wanted,
+        ]
+        checkout = "FETCH_HEAD"
+        try:
+            runner(shallow, dest)
+        except SourceError:
+            if revision is None:
+                raise
+            runner(
+                [
+                    "git",
+                    "-C",
+                    str(dest),
+                    "-c",
+                    f"core.hooksPath={hooks}",
+                    "fetch",
+                    "-q",
+                    "--no-tags",
+                    "--filter=blob:none",
+                    "origin",
+                ],
+                dest,
+            )
+            checkout = revision
+
+        runner(
+            [
+                "git",
+                "-C",
+                str(dest),
+                "-c",
+                f"core.hooksPath={hooks}",
+                "-c",
+                "advice.detachedHead=false",
+                "checkout",
+                "-q",
+                checkout,
+            ],
+            dest,
+        )
+        output = runner(["git", "-C", str(dest), "rev-parse", "HEAD"], dest)
+        if isinstance(output, str) and output.strip():
+            return output.strip().splitlines()[-1]
+        return revision or "HEAD"
+    finally:
+        shutil.rmtree(hooks, ignore_errors=True)
+
+
+class Sources:
+    """Read direct sources into the same SdistInfo the rules use."""
+
+    def __init__(
+        self,
+        index: Index,
+        cache_dir: Path | None,
+        *,
+        git: GitRunner | None = None,
+        base: Path,
+    ) -> None:
+        self._index = index
+        self._cache_dir = cache_dir
+        self._git = git
+        self._base = base
+
+    def info(self, pin: Pin) -> tuple[SdistInfo | None, str | None]:
+        direct = pin.direct
+        if direct is None:
+            raise SourceError("no direct source")
+        if direct.kind == "git":
+            return self._git_info(direct)
+        if direct.kind == "path":
+            return self._path_info(direct)
+        if direct.kind == "url":
+            return self._url_info(direct, pin.name)
+        raise SourceError(f"unknown source kind: {direct.kind}")
+
+    def _git_info(self, direct: DirectSource) -> tuple[SdistInfo | None, str | None]:
+        url = direct.location
+        revision = direct.revision
+        cacheable = _is_full_commit(revision) and self._cache_dir is not None
+        temporary: Path | None = None
+        if cacheable:
+            assert revision is not None and self._cache_dir is not None
+            key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+            dest = self._cache_dir / "git" / f"{key}-{revision}"
+            if dest.exists():
+                info = inspect_tree(_subdirectory(dest, direct.subdirectory))
+                info.commit = revision
+                return info, None
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            temporary = Path(tempfile.mkdtemp(prefix="canibuild-git-"))
+            dest = temporary / "repo"
+
+        try:
+            commit = fetch_git(url, revision, dest, run=self._git)
+            info = inspect_tree(_subdirectory(dest, direct.subdirectory))
+            info.commit = commit
+            return info, None
+        finally:
+            if temporary is not None:
+                shutil.rmtree(temporary, ignore_errors=True)
+
+    def _path_info(self, direct: DirectSource) -> tuple[SdistInfo | None, str | None]:
+        path = Path(direct.location)
+        if not path.is_absolute():
+            path = self._base / path
+        path = path.resolve()
+        if not path.exists():
+            raise SourceError(f"path not found: {path}")
+        if path.is_file():
+            if path.name.lower().endswith(".whl"):
+                return None, path.name
+            return inspect_sdist(
+                path.read_bytes(), path.name, subdirectory=direct.subdirectory
+            ), None
+        if path.is_dir():
+            return inspect_tree(_subdirectory(path, direct.subdirectory)), None
+        raise SourceError(f"path not found: {path}")
+
+    def _url_info(self, direct: DirectSource, name: str) -> tuple[SdistInfo | None, str | None]:
+        url = direct.location
+        filename = _last_segment(url)
+        if urlsplit(url).path.lower().endswith(".whl"):
+            return None, filename
+        key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+        data = self._index.download(url, f"{key}-{filename}")
+        info = inspect_sdist(data, filename, subdirectory=direct.subdirectory)
+        return info, None
