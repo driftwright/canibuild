@@ -250,6 +250,7 @@ def _check_pin(
         )
         upgrade_to = _upgrade(index, pin, target)
         return _PinResult(
+            checked=1,
             findings=tuple(
                 _with_fixes(
                     [finding],
@@ -260,7 +261,7 @@ def _check_pin(
                     notes=notes,
                     lockfile=lockfile,
                 )
-            )
+            ),
         )
 
     if pin.sdist is not None:
@@ -325,7 +326,11 @@ def _check_pin(
                 version=pin.version,
                 severity=Severity.INFO,
                 rule="builds-from-source",
-                message=(f"no wheel for {target.describe()}; pip/uv will build it from the sdist"),
+                message=(
+                    "no-binary applies; pip/uv will build it from the sdist"
+                    if forced_source
+                    else f"no wheel for {target.describe()}; pip/uv will build it from the sdist"
+                ),
             )
         )
     upgrade_to = None
@@ -440,6 +445,7 @@ def _check_direct(
             ),
         )
         return _PinResult(
+            checked=1,
             findings=tuple(
                 _with_fixes(
                     [finding],
@@ -450,7 +456,7 @@ def _check_direct(
                     lockfile=lockfile,
                     source=source,
                 )
-            )
+            ),
         )
 
     assert info is not None
