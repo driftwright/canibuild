@@ -156,6 +156,15 @@ def fixes_for(
     fixes: list[Fix] = []
     if upgrade_to is not None:
         fixes.append(_upgrade_fix(finding.package, upgrade_to, tools, upgrade_reason))
+    if finding.rule == "no-build":
+        fixes.append(
+            Fix(
+                tool="any",
+                summary=f"Allow building {finding.package} from source",
+                snippet=f"remove {finding.package} from no-build / --only-binary",
+            )
+        )
+        return tuple(fixes)
     if finding.build_constraint is not None:
         fixes.extend(_build_constraint_fixes(finding, finding.build_constraint, tools, lockfile))
     if finding.missing_requirement is not None:

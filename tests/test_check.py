@@ -11,7 +11,7 @@ import pytest
 
 from canibuild import sources as sources_module
 from canibuild.check import check
-from canibuild.model import Severity
+from canibuild.model import BuildPolicy, Severity
 from canibuild.pypi import FetchError, Index
 from canibuild.target import Target
 from conftest import make_tar_gz
@@ -567,3 +567,187 @@ def test_missing_git_is_not_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     finding = by_rule(report, "not-checked")[0]
     assert finding.severity is Severity.WARNING
     assert finding.message == "git is not installed"
+
+
+def test_no_binary_inspects_the_sdist_even_with_a_compatible_wheel(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "wheelpkg",
+                "1.0.0",
+                wheels=["wheelpkg-1.0.0-py3-none-any.whl"],
+                sdist="wheelpkg-1.0.0.tar.gz",
+            )
+        ),
+    )
+    sdist = build_sdist(
+        {"wheelpkg-1.0.0/setup.py": "import pkg_resources\nfrom setuptools import setup\nsetup()\n"}
+    )
+    index = index_for(
+        {
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/wheelpkg-1.0.0.tar.gz": sdist,
+        }
+    )
+
+    report = check(
+        path,
+        TARGET,
+        index,
+        policy=BuildPolicy(no_binary=frozenset({"wheelpkg"})),
+    )
+
+    assert report.checked == 0
+    assert report.builds_from_source == 1
+    finding = by_rule(report, "pkg-resources")[0]
+    assert "no-binary applies to wheelpkg" in finding.evidence
+    assert report.policy == "no-binary: wheelpkg"
+
+
+def test_no_binary_all_forces_every_pin_to_source(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "one",
+                "1.0",
+                wheels=["one-1.0-py3-none-any.whl"],
+                sdist="one-1.0.tar.gz",
+            ),
+            package(
+                "two",
+                "2.0",
+                wheels=["two-2.0-py3-none-any.whl"],
+                sdist="two-2.0.tar.gz",
+            ),
+        ),
+    )
+    index = index_for(
+        {
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/one-1.0.tar.gz": build_sdist(
+                {"one-1.0/setup.py": "from setuptools import setup\nsetup()\n"}
+            ),
+            f"{FILES}/two-2.0.tar.gz": build_sdist(
+                {"two-2.0/setup.py": "from setuptools import setup\nsetup()\n"}
+            ),
+        }
+    )
+
+    report = check(path, TARGET, index, policy=BuildPolicy(no_binary_all=True))
+
+    assert report.checked == 0
+    assert report.builds_from_source == 2
+    notes = [finding.evidence for finding in by_rule(report, "builds-from-source")]
+    assert all(any("no-binary applies to" in evidence for evidence in item) for item in notes)
+
+
+def test_no_build_without_a_wheel_does_not_download_the_sdist(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(package("srcpkg", "1.0", sdist="srcpkg-1.0.tar.gz")),
+    )
+    fetcher = FakeFetcher(
+        {
+            f"{BASE}/srcpkg/json": release_response(
+                {
+                    "1.0": [file_record("srcpkg-1.0.tar.gz")],
+                    "2.0": [file_record("srcpkg-2.0-py3-none-any.whl", packagetype="bdist_wheel")],
+                }
+            ),
+            f"{FILES}/srcpkg-1.0.tar.gz": b"not downloaded",
+        }
+    )
+    index = Index(fetch=fetcher, base_url=BASE)
+
+    report = check(
+        path,
+        TARGET,
+        index,
+        policy=BuildPolicy(no_build=frozenset({"srcpkg"})),
+    )
+
+    finding = by_rule(report, "no-build")[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.message == (
+        f"no wheel for {TARGET.describe()}, and no-build forbids building srcpkg from source"
+    )
+    assert report.builds_from_source == 0
+    assert f"{FILES}/srcpkg-1.0.tar.gz" not in fetcher.calls
+    assert finding.fixes[0].summary.startswith("Upgrade srcpkg to 2.0,")
+    assert finding.fixes[1].tool == "any"
+    assert finding.fixes[1].summary == "Allow building srcpkg from source"
+    assert finding.fixes[1].snippet == "remove srcpkg from no-build / --only-binary"
+
+
+def test_no_build_with_a_wheel_is_clean(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "wheelpkg",
+                "1.0",
+                wheels=["wheelpkg-1.0-py3-none-any.whl"],
+                sdist="wheelpkg-1.0.tar.gz",
+            )
+        ),
+    )
+
+    report = check(
+        path,
+        TARGET,
+        index_for({}),
+        policy=BuildPolicy(no_build=frozenset({"wheelpkg"})),
+    )
+
+    assert report.checked == 1
+    assert report.builds_from_source == 0
+    assert report.findings == []
+
+
+def test_no_binary_and_no_build_for_the_same_package_is_an_error(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "both",
+                "1.0",
+                wheels=["both-1.0-py3-none-any.whl"],
+                sdist="both-1.0.tar.gz",
+            )
+        ),
+    )
+
+    report = check(
+        path,
+        TARGET,
+        index_for({}),
+        policy=BuildPolicy(
+            no_binary=frozenset({"both"}),
+            no_build=frozenset({"both"}),
+        ),
+    )
+
+    finding = by_rule(report, "no-installable-file")[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.message == "no-binary and no-build both apply to both"
+
+
+def test_no_binary_direct_wheel_is_an_error(tmp_path: Path) -> None:
+    url = f"{FILES}/direct-1.0-py3-none-any.whl"
+    path = write_lock(
+        tmp_path,
+        lock_text(direct_package("direct", "1.0", f'url = "{url}"')),
+    )
+
+    report = check(
+        path,
+        TARGET,
+        index_for({}),
+        policy=BuildPolicy(no_binary=frozenset({"direct"})),
+    )
+
+    finding = by_rule(report, "no-installable-file")[0]
+    assert finding.severity is Severity.ERROR
+    assert finding.message == "only a wheel is available, but no-binary applies"

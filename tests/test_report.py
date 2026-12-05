@@ -113,6 +113,30 @@ def test_json_has_the_direct_source() -> None:
     assert payload["findings"][0]["source"] == ("demo @ git+https://example.test/repo.git@abc123")
 
 
+def test_build_settings_follow_the_summary_in_text() -> None:
+    report = Report(
+        lockfile="uv.lock",
+        target="t",
+        policy="no-binary: :all:; no-build: numpy (from pyproject.toml [tool.uv])",
+    )
+
+    lines = render_text(report).splitlines()
+
+    assert lines[0] == "canibuild: uv.lock for t"
+    assert lines[1].startswith("0 packages checked")
+    assert lines[2] == (
+        "build settings: no-binary: :all:; no-build: numpy (from pyproject.toml [tool.uv])"
+    )
+
+
+def test_json_has_build_settings() -> None:
+    report = Report(lockfile="uv.lock", target="t", policy="no-binary: :all:")
+
+    payload = json.loads(render_json(report))
+
+    assert payload["build_settings"] == "no-binary: :all:"
+
+
 def test_json_has_verification() -> None:
     verified = Finding(
         package="bad",

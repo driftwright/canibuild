@@ -120,6 +120,7 @@ def test_json_output_has_the_expected_keys(
         "target",
         "summary",
         "findings",
+        "build_settings",
         "skipped",
     }
     assert payload["summary"]["errors"] == 1

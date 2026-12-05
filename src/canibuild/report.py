@@ -69,6 +69,8 @@ def render_text(report: Report, *, verbose: bool = False) -> str:
         f"canibuild: {report.lockfile} for {report.target}",
         summary,
     ]
+    if report.policy:
+        lines.append(f"build settings: {report.policy}")
 
     if problems or (verbose and infos):
         lines.append("")
@@ -132,6 +134,7 @@ def render_json(report: Report) -> str:
         "canibuild": __version__,
         "lockfile": report.lockfile,
         "target": report.target,
+        "build_settings": report.policy,
         "summary": {
             "packages": report.checked + report.builds_from_source,
             "checked": report.checked,

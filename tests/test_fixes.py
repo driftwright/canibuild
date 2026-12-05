@@ -115,6 +115,30 @@ def test_missing_requirement_fixes() -> None:
     assert poetry == ()
 
 
+def test_no_build_fix_allows_building_from_source() -> None:
+    result = fixes_for(
+        finding(rule="no-build", build_constraint=None),
+        upgrade_to="4.1.0",
+        tools=["uv"],
+    )
+
+    assert result[0].summary.startswith("Upgrade flatdict to 4.1.0,")
+    assert result[1].tool == "any"
+    assert result[1].summary == "Allow building flatdict from source"
+    assert result[1].snippet == "remove flatdict from no-build / --only-binary"
+    assert len(result) == 2
+
+
+def test_no_build_does_not_emit_build_constraint_fixes() -> None:
+    result = fixes_for(
+        finding(rule="no-build", build_constraint="setuptools<82"),
+        upgrade_to=None,
+        tools=["uv", "pip", "poetry"],
+    )
+
+    assert [fix.tool for fix in result] == ["any"]
+
+
 def test_fixes_are_limited_to_the_requested_tools() -> None:
     result = fixes_for(finding(), upgrade_to=None, tools=["poetry"])
 

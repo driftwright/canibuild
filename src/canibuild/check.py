@@ -14,7 +14,7 @@ from packaging.version import InvalidVersion, Version
 
 from . import lockfiles, rules
 from .fixes import fixes_for
-from .model import Artifact, Finding, Pin, Report, Severity
+from .model import Artifact, BuildPolicy, Finding, Pin, Report, Severity
 from .pypi import FetchError, FileInfo, Index
 from .sdist import SdistError, inspect_sdist
 from .sources import SourceError, Sources
@@ -138,6 +138,7 @@ def _with_fixes(
     upgrade_to: tuple[str, str] | None,
     tools: Sequence[str],
     note: str | None,
+    notes: Sequence[str] = (),
     lockfile: str = "requirements.txt",
     source: str | None = None,
 ) -> list[Finding]:
@@ -146,6 +147,7 @@ def _with_fixes(
         evidence = finding.evidence
         if note is not None:
             evidence = evidence + (note,)
+        evidence = evidence + tuple(notes)
         if finding.severity.rank > Severity.INFO.rank:
             fixes = fixes_for(
                 finding,
@@ -180,6 +182,7 @@ def _check_pin(
     index: Index,
     tools: Sequence[str],
     shared: _SharedVersions,
+    policy: BuildPolicy,
     note: str | None = None,
     lockfile: str = "requirements.txt",
 ) -> _PinResult:
@@ -193,20 +196,72 @@ def _check_pin(
             release = index.release_files(pin.name, pin.version)
         return release
 
+    forced_source = policy.forbids_wheels(pin.name)
+    no_build = policy.forbids_builds(pin.name)
+    if forced_source and no_build:
+        finding = Finding(
+            package=pin.name,
+            version=pin.version,
+            severity=Severity.ERROR,
+            rule="no-installable-file",
+            message=f"no-binary and no-build both apply to {pin.name}",
+        )
+        return _PinResult(
+            findings=tuple(
+                _with_fixes(
+                    [finding],
+                    pin,
+                    upgrade_to=None,
+                    tools=tools,
+                    note=note,
+                    lockfile=lockfile,
+                )
+            )
+        )
+
     if pin.wheels is None and not release_files():
         return _PinResult(skipped=(f"{pin.name} {pin.version}: not found on PyPI, not checked",))
 
-    if pin.wheels is None:
-        wheels = [
-            item.filename
-            for item in release_files()
-            if item.packagetype == "bdist_wheel" and not item.yanked
-        ]
-    else:
-        wheels = [artifact.filename for artifact in pin.wheels]
+    if not forced_source:
+        if pin.wheels is None:
+            wheels = [
+                item.filename
+                for item in release_files()
+                if item.packagetype == "bdist_wheel" and not item.yanked
+            ]
+        else:
+            wheels = [artifact.filename for artifact in pin.wheels]
 
-    if any(wheel_is_compatible(filename, tags) for filename in wheels):
-        return _PinResult(checked=1)
+        if any(wheel_is_compatible(filename, tags) for filename in wheels):
+            return _PinResult(checked=1)
+
+    notes = (f"no-binary applies to {pin.name}",) if forced_source else ()
+
+    if no_build:
+        finding = Finding(
+            package=pin.name,
+            version=pin.version,
+            severity=Severity.ERROR,
+            rule="no-build",
+            message=(
+                f"no wheel for {target.describe()}, and no-build forbids building "
+                f"{pin.name} from source"
+            ),
+        )
+        upgrade_to = _upgrade(index, pin, target)
+        return _PinResult(
+            findings=tuple(
+                _with_fixes(
+                    [finding],
+                    pin,
+                    upgrade_to=upgrade_to,
+                    tools=tools,
+                    note=note,
+                    notes=notes,
+                    lockfile=lockfile,
+                )
+            )
+        )
 
     if pin.sdist is not None:
         sdist: Artifact | None = pin.sdist
@@ -233,6 +288,7 @@ def _check_pin(
                     upgrade_to=upgrade_to,
                     tools=tools,
                     note=note,
+                    notes=notes,
                     lockfile=lockfile,
                 )
             )
@@ -284,6 +340,7 @@ def _check_pin(
                 upgrade_to=upgrade_to,
                 tools=tools,
                 note=note,
+                notes=notes,
                 lockfile=lockfile,
             )
         ),
@@ -297,6 +354,7 @@ def _check_direct(
     sources: Sources,
     tools: Sequence[str],
     shared: _SharedVersions,
+    policy: BuildPolicy,
     lockfile: str,
 ) -> _PinResult:
     direct = pin.direct
@@ -304,16 +362,82 @@ def _check_direct(
     info, wheel = sources.info(pin)
     base = Path(pin.lockfile).parent if pin.lockfile else None
     source = direct.requirement(pin.name, base)
+    forced_source = policy.forbids_wheels(pin.name)
+    no_build = policy.forbids_builds(pin.name)
 
     if wheel is not None:
-        if wheel_is_compatible(wheel, target.tags()):
+        if forced_source and no_build:
+            finding = Finding(
+                package=pin.name,
+                version=pin.version,
+                severity=Severity.ERROR,
+                rule="no-installable-file",
+                message=f"no-binary and no-build both apply to {pin.name}",
+            )
+        elif forced_source:
+            finding = Finding(
+                package=pin.name,
+                version=pin.version,
+                severity=Severity.ERROR,
+                rule="no-installable-file",
+                message="only a wheel is available, but no-binary applies",
+            )
+        elif wheel_is_compatible(wheel, target.tags()):
             return _PinResult(checked=1)
+        else:
+            finding = Finding(
+                package=pin.name,
+                version=pin.version,
+                severity=Severity.ERROR,
+                rule="no-installable-file",
+                message=f"{wheel} does not match {target.describe()}",
+            )
+        return _PinResult(
+            findings=tuple(
+                _with_fixes(
+                    [finding],
+                    pin,
+                    upgrade_to=None,
+                    tools=tools,
+                    note=None,
+                    lockfile=lockfile,
+                    source=source,
+                )
+            )
+        )
+
+    if forced_source and no_build:
         finding = Finding(
             package=pin.name,
             version=pin.version,
             severity=Severity.ERROR,
             rule="no-installable-file",
-            message=f"{wheel} does not match {target.describe()}",
+            message=f"no-binary and no-build both apply to {pin.name}",
+        )
+        return _PinResult(
+            findings=tuple(
+                _with_fixes(
+                    [finding],
+                    pin,
+                    upgrade_to=None,
+                    tools=tools,
+                    note=None,
+                    lockfile=lockfile,
+                    source=source,
+                )
+            )
+        )
+
+    if no_build:
+        finding = Finding(
+            package=pin.name,
+            version=pin.version,
+            severity=Severity.ERROR,
+            rule="no-build",
+            message=(
+                f"no wheel for {target.describe()}, and no-build forbids building "
+                f"{pin.name} from source"
+            ),
         )
         return _PinResult(
             findings=tuple(
@@ -448,9 +572,12 @@ def check(
     tools: Sequence[str] | None = None,
     jobs: int = 8,
     sources: Sources | None = None,
+    policy: BuildPolicy | None = None,
 ) -> Report:
     """Check every registry pin in a lockfile for the given target."""
 
+    if policy is None:
+        policy = BuildPolicy()
     pins = lockfiles.load(path, target.marker_env())
     if tools is None:
         tools = DEFAULT_TOOLS.get(lockfiles.detect_format(path), ("pip", "uv pip"))
@@ -470,6 +597,7 @@ def check(
                     sources=source_reader,
                     tools=tools,
                     shared=shared,
+                    policy=policy,
                     lockfile=Path(path).name,
                 )
             return _check_pin(
@@ -478,6 +606,7 @@ def check(
                 index=index,
                 tools=tools,
                 shared=shared,
+                policy=policy,
                 note=note,
                 lockfile=Path(path).name,
             )
@@ -504,6 +633,7 @@ def check(
         target=target.describe(),
         skipped=list(skipped),
         findings=list(findings),
+        policy=policy.describe(),
     )
     for result in results:
         report.checked += result.checked

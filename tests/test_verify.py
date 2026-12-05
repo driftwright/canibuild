@@ -241,6 +241,16 @@ def test_not_checked_is_left_untouched() -> None:
     assert runner.calls == []
 
 
+def test_no_build_is_left_untouched() -> None:
+    runner = FakeRunner([])
+    report = sample(make_finding("no-build"))
+
+    result = verify(report, Target.current(), runner=runner, uv="/usr/bin/uv")
+
+    assert result.findings[0].verification is None
+    assert runner.calls == []
+
+
 def test_venv_python_path_differs_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     venv = Path("/tmp/venv")
 

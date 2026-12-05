@@ -224,6 +224,7 @@ class Report:
     builds_from_source: int = 0
     skipped: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    policy: str | None = None
 
     @property
     def worst(self) -> Severity | None:
