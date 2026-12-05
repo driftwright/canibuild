@@ -352,6 +352,8 @@ def _check_direct(
         )
 
     notes = [f"from {direct.describe()}"]
+    if direct.kind == "git" and not direct.revision and info.commit:
+        notes.append(f"no revision is pinned; checked the current {info.commit[:12]}")
     if (
         direct.kind == "git"
         and direct.revision
