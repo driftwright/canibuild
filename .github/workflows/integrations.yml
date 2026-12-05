@@ -49,6 +49,29 @@ jobs:
           assert flatdict["verification"]["fix_builds"] is True, flatdict
           PY
 
+      - name: no-build turns the missing wheel into a failure
+        id: nobuild
+        continue-on-error: true
+        uses: ./
+        with:
+          lockfiles: examples/broken/requirements.txt
+          python: "3.12"
+          no-build: ":all:"
+
+      - name: Check the no-build run reported the no-build rule
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.nobuild.outcome }}
+          REPORT: ${{ steps.nobuild.outputs.report }}
+        run: |
+          test "$OUTCOME" = failure
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          reports = json.load(open(sys.argv[1]))
+          rules = {f["rule"] for r in reports for f in r["findings"]}
+          assert rules == {"no-build"}, rules
+          PY
+
       - name: Lockfiles found automatically
         uses: ./
         with:
