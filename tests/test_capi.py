@@ -79,6 +79,35 @@ def test_interpreter_state_get_is_not_flagged_when_version_guarded(
     assert removed(info, python=(3, 13)) == []
 
 
+def test_interpreter_state_get_behind_a_live_python_38_guard_is_flagged(
+    build_sdist: Builder,
+) -> None:
+    # psycopg2-binary 2.9.9: the call is under #if PY_VERSION_HEX >= 0x03080000,
+    # which is taken on every 3.13+ build.
+    source = (
+        "#if PY_VERSION_HEX >= 0x03080000\n"
+        "return _PyInterpreterState_Get() == PyInterpreterState_Main();\n"
+        "#endif\n"
+    )
+    info = make_info(build_sdist, {"psycopg/utils.c": source})
+
+    hits = removed(info, python=(3, 13))
+    assert len(hits) == 1
+    assert "_PyInterpreterState_Get" in hits[0].message
+    assert len(removed(info, python=(3, 14))) == 1
+    assert removed(info, python=(3, 12)) == []
+
+
+def test_version_hex_guard_that_varies_within_a_minor_is_not_flagged(
+    build_sdist: Builder,
+) -> None:
+    # 0x030D00A1 is 3.13.0a1; some 3.13 builds are below it, some are not.
+    source = "#if PY_VERSION_HEX < 0x030D00A1\n_PyInterpreterState_Get();\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info, python=(3, 13)) == []
+
+
 def test_removed_api_is_not_flagged_when_version_guarded(build_sdist: Builder) -> None:
     source = "#if PY_VERSION_HEX < 0x030F0000\nPyWeakref_GetObject(ref);\n#endif\n"
     info = make_info(build_sdist, {"src/ext.c": source})

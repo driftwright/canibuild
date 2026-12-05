@@ -184,6 +184,97 @@ def _is_guarded(guards: tuple[str, ...], words: tuple[str, ...]) -> bool:
     return any(word in guard for guard in guards for word in words)
 
 
+# PY_VERSION_HEX is (major << 24) | (minor << 16) | (micro << 8) | release.
+# A (3, 13) target covers every 3.13 build: [0x030D0000, 0x030E0000).
+_HEX_COMPARE = re.compile(r"^(?:if|elif)\s+PY_VERSION_HEX\s*(==|!=|<=|>=|<|>)\s*(0x[0-9a-fA-F]+)$")
+
+
+def _hex_minor_range(python: tuple[int, int]) -> tuple[int, int]:
+    start = (python[0] << 24) | (python[1] << 16)
+    end = (python[0] << 24) | ((python[1] + 1) << 16)
+    return start, end
+
+
+def _cmp_on_range(op: str, bound: int, start: int, end: int) -> bool | None:
+    """Whether ``hex op bound`` holds for every value in ``[start, end)``.
+
+    None if it is true for some builds of this minor and false for others.
+    """
+    last = end - 1
+    if op == ">=":
+        if start >= bound:
+            return True
+        if end <= bound:
+            return False
+        return None
+    if op == ">":
+        if start > bound:
+            return True
+        if last <= bound:
+            return False
+        return None
+    if op == "<":
+        if end <= bound:
+            return True
+        if start >= bound:
+            return False
+        return None
+    if op == "<=":
+        if last <= bound:
+            return True
+        if start > bound:
+            return False
+        return None
+    if op == "==":
+        if bound < start or bound >= end:
+            return False
+        if start == bound and end == bound + 1:
+            return True
+        return None
+    if op == "!=":
+        if bound < start or bound >= end:
+            return True
+        if start == bound and end == bound + 1:
+            return False
+        return None
+    return None
+
+
+def _version_hex_holds(guard: str, python: tuple[int, int]) -> bool | None:
+    """True if this ``#if PY_VERSION_HEX`` branch is taken on every build of ``python``."""
+    text = guard.strip()
+    inverted = text.endswith("#else")
+    if inverted:
+        text = text[: -len("#else")].strip()
+    match = _HEX_COMPARE.fullmatch(text)
+    if match is None:
+        return None
+    start, end = _hex_minor_range(python)
+    holds = _cmp_on_range(match.group(1), int(match.group(2), 16), start, end)
+    if holds is None:
+        return None
+    return (not holds) if inverted else holds
+
+
+def _skip_version_or_other_guard(
+    guards: tuple[str, ...], words: tuple[str, ...], python: tuple[int, int]
+) -> bool:
+    """True when the call should not be reported, because a guard hides it.
+
+    A simple ``#if PY_VERSION_HEX`` comparison is reported when it holds for
+    the whole target minor (for example ``>= 0x03080000`` on 3.13). Any other
+    version check, or one that cannot be decided, is left alone.
+    """
+    for guard in guards:
+        if "PY_VERSION_HEX" in guard:
+            if _version_hex_holds(guard, python) is True:
+                continue
+            return True
+        if any(word in guard for word in words):
+            return True
+    return False
+
+
 def _source_line(text: str, lineno: int) -> str:
     lines = text.splitlines()
     if 1 <= lineno <= len(lines):
@@ -277,7 +368,7 @@ def _removed_api_hits(info: SdistInfo, python: tuple[int, int]) -> list[CHit]:
     scripts = "\n".join(info.files.values())
     for path, text, stripped in sources:
         for lineno, line, guards in _lines_with_guards(stripped):
-            if _is_guarded(guards, guard_words):
+            if _skip_version_or_other_guard(guards, guard_words, python):
                 continue
             if any(_opt_in(guard, defined, scripts) for guard in guards):
                 continue

@@ -125,10 +125,13 @@ Two checks read the C sources of packages that would be built:
   `PyInterpreterState_Get`). The `_PyInterpreterState_GET` macro is not the same name
   and is not flagged. With GCC 14+ or Clang 16+ the build fails with an implicit
   declaration error; older compilers build a module that fails on import. Calls are
-  skipped when they sit inside an `#if` on `PY_VERSION_HEX`, `PY_MINOR_VERSION`,
-  `Py_LIMITED_API`, `PYPY_VERSION` or a Cython switch (or a macro defined from one of
-  those), when the package defines the name itself (a compat header), and under
-  `tests/`, `docs/` and `examples/`. Comments and strings are ignored.
+  skipped when they sit inside an `#if` on `PY_MINOR_VERSION`, `Py_LIMITED_API`,
+  `PYPY_VERSION` or a Cython switch (or a macro defined from one of those), when a
+  `PY_VERSION_HEX` comparison is false or cannot be decided for the whole target
+  minor, when the package defines the name itself (a compat header), and under
+  `tests/`, `docs/` and `examples/`. A comparison that holds on every build of the
+  target, such as `#if PY_VERSION_HEX >= 0x03080000` on 3.13, is still reported.
+  Comments and strings are ignored.
 - `free-threading-limited-api` flags builds that turn on the limited API for 3.13t or
   3.14t. CPython 3.13 and 3.14 stop the compile with `#error "The limited API is not
   currently supported in the free-threaded build"`, and setuptools refuses
