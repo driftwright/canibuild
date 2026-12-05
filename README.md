@@ -84,7 +84,7 @@ imports, and parses them with `ast`. It never runs code from a package.
 | `distutils` | `setup.py` imports `distutils` on Python 3.12+ and setuptools isn't in the build, or the build pins setuptools older than 60, which is the first release that provides distutils after it left the standard library |
 | `missing-build-requires` | `setup.py` imports a module at top level (such as `torch` or `numpy`) that the sdist doesn't declare in `build-system.requires`, so the isolated build can't import it |
 | `no-installable-file` | there is no wheel for the target and no sdist |
-| `c-api-removed` | Python 3.15+: a C or C++ source calls a function that [Python 3.15 removed](https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis), such as `PyWeakref_GetObject` or `Py_GetPrefix`, outside any version check |
+| `c-api-removed` | A C or C++ source calls a function that no longer compiles on the target: APIs [Python 3.15 removed](https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis), such as `PyWeakref_GetObject`, or `_PyInterpreterState_Get`, which [left the public C API in 3.13](https://github.com/python/cpython/issues/106320), outside any version check |
 | `free-threading-limited-api` | free-threaded 3.13t or 3.14t: the build enables the limited C API (`py_limited_api` in `setup.cfg` or `setup.py`, or `Py_LIMITED_API` defined in a source file or `define_macros`), which [these builds reject](https://github.com/python/cpython/issues/111506) |
 
 An import inside a `try: ... except ImportError` is ignored. An import inside a function
@@ -118,8 +118,12 @@ only `abi3t` wheels ([PEP 803](https://peps.python.org/pep-0803/)) do.
 
 Two checks read the C sources of packages that would be built:
 
-- `c-api-removed` looks for calls to the functions listed under "Removed C APIs" in
-  What's New in Python 3.15. With GCC 14+ or Clang 16+ the build fails with an implicit
+- `c-api-removed` looks for unguarded calls to C APIs that no longer compile on the
+  target. That includes the functions listed under "Removed C APIs" in What's New in
+  Python 3.15, and `_PyInterpreterState_Get`, which Python 3.13 removed from the public
+  C API ([gh-106320](https://github.com/python/cpython/issues/106320); use
+  `PyInterpreterState_Get`). The `_PyInterpreterState_GET` macro is not the same name
+  and is not flagged. With GCC 14+ or Clang 16+ the build fails with an implicit
   declaration error; older compilers build a module that fails on import. Calls are
   skipped when they sit inside an `#if` on `PY_VERSION_HEX`, `PY_MINOR_VERSION`,
   `Py_LIMITED_API`, `PYPY_VERSION` or a Cython switch (or a macro defined from one of
@@ -131,8 +135,9 @@ Two checks read the C sources of packages that would be built:
   `py_limited_api` there. Settings behind a `Py_GIL_DISABLED` check are not reported.
 
 For example, `pygame==2.6.1` on 3.15 (it calls `PyWeakref_GetObject` in
-`src_c/surface.c`) and `pycryptodome==3.19.0` on 3.14t (`py-limited-api = cp35` in
-`setup.cfg`); `--verify` confirms both.
+`src_c/surface.c`), `psycopg2-binary==2.9.9` from 3.13 onward (it calls
+`_PyInterpreterState_Get` in `psycopg/utils.c`), and `pycryptodome==3.19.0` on 3.14t
+(`py-limited-api = cp35` in `setup.cfg`); `--verify` confirms these.
 
 ### Git, path and URL dependencies
 

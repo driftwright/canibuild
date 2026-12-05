@@ -664,6 +664,33 @@ def test_c_api_removed_is_reported_for_315(build_sdist: Builder) -> None:
     assert matches[0].evidence[0].startswith("src/ext.c:1:")
 
 
+def test_c_api_removed_interpreter_state_is_reported_for_314(
+    build_sdist: Builder,
+) -> None:
+    result = findings(
+        build_sdist,
+        "from setuptools import setup\nsetup(name='demo')\n",
+        extra={"psycopg/utils.c": "_PyInterpreterState_Get();\n"},
+        python=(3, 14),
+        free_threaded=True,
+    )
+
+    matches = by_rule(result, "c-api-removed")
+    assert len(matches) == 1
+    assert matches[0].severity is Severity.ERROR
+    assert "Python 3.13" in matches[0].message
+    assert matches[0].evidence[0].startswith("psycopg/utils.c:1:")
+    assert not by_rule(
+        findings(
+            build_sdist,
+            "from setuptools import setup\nsetup(name='demo')\n",
+            extra={"psycopg/utils.c": "_PyInterpreterState_Get();\n"},
+            python=(3, 12),
+        ),
+        "c-api-removed",
+    )
+
+
 def test_command_only_imports_in_pygame_setup_py_are_not_reported(build_sdist: Builder) -> None:
     from test_reach import PYGAME
 

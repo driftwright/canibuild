@@ -44,6 +44,41 @@ def test_removed_api_is_not_flagged_for_314(build_sdist: Builder) -> None:
     assert removed(info, python=(3, 14)) == []
 
 
+def test_interpreter_state_get_is_flagged_from_313(build_sdist: Builder) -> None:
+    info = make_info(
+        build_sdist,
+        {"psycopg/utils.c": "istate = _PyInterpreterState_Get();\n"},
+    )
+
+    hits = removed(info, python=(3, 13))
+
+    assert len(hits) == 1
+    assert hits[0].rule == "c-api-removed"
+    assert "_PyInterpreterState_Get" in hits[0].message
+    assert "Python 3.13" in hits[0].message
+    assert "PyInterpreterState_Get" in hits[0].message
+    assert hits[0].evidence[0].startswith("psycopg/utils.c:1:")
+    assert removed(info, python=(3, 12)) == []
+    assert len(removed(info, python=(3, 14))) == 1
+    assert len(removed(info, python=(3, 15))) == 1
+
+
+def test_interpreter_state_get_macro_is_not_flagged(build_sdist: Builder) -> None:
+    info = make_info(build_sdist, {"src/ext.c": "istate = _PyInterpreterState_GET();\n"})
+
+    assert removed(info, python=(3, 13)) == []
+    assert removed(info, python=(3, 15)) == []
+
+
+def test_interpreter_state_get_is_not_flagged_when_version_guarded(
+    build_sdist: Builder,
+) -> None:
+    source = "#if PY_VERSION_HEX < 0x030D0000\n_PyInterpreterState_Get();\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info, python=(3, 13)) == []
+
+
 def test_removed_api_is_not_flagged_when_version_guarded(build_sdist: Builder) -> None:
     source = "#if PY_VERSION_HEX < 0x030F0000\nPyWeakref_GetObject(ref);\n#endif\n"
     info = make_info(build_sdist, {"src/ext.c": source})

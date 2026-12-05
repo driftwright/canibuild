@@ -9,24 +9,47 @@ from dataclasses import dataclass
 
 from .sdist import SdistInfo
 
+
+@dataclass(frozen=True)
+class RemovedApi:
+    """A C API that no longer compiles on Python ``since`` and later."""
+
+    since: tuple[int, int]
+    replacement: str
+    phrase: str = "removed"
+
+
 # Removed in Python 3.15:
 # https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis
 # (gh-133612, gh-133644, gh-138886)
-REMOVED_APIS: dict[str, str] = {
-    "PyUnicode_AsDecodedObject": "PyCodec_Decode",
-    "PyUnicode_AsDecodedUnicode": "PyCodec_Decode",
-    "PyUnicode_AsEncodedObject": "PyCodec_Encode",
-    "PyUnicode_AsEncodedUnicode": "PyCodec_Encode",
-    "PyImport_ImportModuleNoBlock": "PyImport_ImportModule",
-    "PyWeakref_GetObject": "PyWeakref_GetRef",
-    "PyWeakref_GET_OBJECT": "PyWeakref_GetRef",
-    "PySys_ResetWarnOptions": "clear sys.warnoptions",
-    "Py_GetExecPrefix": 'PyConfig_Get("exec_prefix")',
-    "Py_GetPath": 'PyConfig_Get("path")',
-    "Py_GetPrefix": 'PyConfig_Get("prefix")',
-    "Py_GetProgramFullPath": 'PyConfig_Get("program_name")',
-    "Py_GetProgramName": 'PyConfig_Get("program_name")',
-    "Py_GetPythonHome": 'PyConfig_Get("home")',
+_PY315 = (3, 15)
+REMOVED_APIS: dict[str, RemovedApi] = {
+    "PyUnicode_AsDecodedObject": RemovedApi(_PY315, "PyCodec_Decode"),
+    "PyUnicode_AsDecodedUnicode": RemovedApi(_PY315, "PyCodec_Decode"),
+    "PyUnicode_AsEncodedObject": RemovedApi(_PY315, "PyCodec_Encode"),
+    "PyUnicode_AsEncodedUnicode": RemovedApi(_PY315, "PyCodec_Encode"),
+    "PyImport_ImportModuleNoBlock": RemovedApi(_PY315, "PyImport_ImportModule"),
+    "PyWeakref_GetObject": RemovedApi(_PY315, "PyWeakref_GetRef"),
+    "PyWeakref_GET_OBJECT": RemovedApi(_PY315, "PyWeakref_GetRef"),
+    "PySys_ResetWarnOptions": RemovedApi(_PY315, "clear sys.warnoptions"),
+    "Py_GetExecPrefix": RemovedApi(_PY315, 'PyConfig_Get("exec_prefix")'),
+    "Py_GetPath": RemovedApi(_PY315, 'PyConfig_Get("path")'),
+    "Py_GetPrefix": RemovedApi(_PY315, 'PyConfig_Get("prefix")'),
+    "Py_GetProgramFullPath": RemovedApi(_PY315, 'PyConfig_Get("program_name")'),
+    "Py_GetProgramName": RemovedApi(_PY315, 'PyConfig_Get("program_name")'),
+    "Py_GetPythonHome": RemovedApi(_PY315, 'PyConfig_Get("home")'),
+    # The 3.8 compatibility alias _PyInterpreterState_Get was removed in 3.13
+    # when the remaining private _PyInterpreterState_* APIs moved to the
+    # internal C API (https://github.com/python/cpython/issues/106320,
+    # PRs https://github.com/python/cpython/pull/106321 and
+    # https://github.com/python/cpython/pull/106335). The public replacement
+    # is PyInterpreterState_Get (bpo-39947). This is the call form only; the
+    # _PyInterpreterState_GET macro is a different name and is not listed.
+    "_PyInterpreterState_Get": RemovedApi(
+        (3, 13),
+        "PyInterpreterState_Get",
+        phrase="removed from the public C API",
+    ),
 }
 
 REMOVED_GUARDS = (
@@ -218,7 +241,14 @@ def _opt_in(guard: str, defined: set[str], scripts: str) -> bool:
     return name not in defined and name not in scripts
 
 
-def _removed_api_hits(info: SdistInfo) -> list[CHit]:
+def _apis_for(python: tuple[int, int]) -> dict[str, RemovedApi]:
+    return {name: api for name, api in REMOVED_APIS.items() if python >= api.since}
+
+
+def _removed_api_hits(info: SdistInfo, python: tuple[int, int]) -> list[CHit]:
+    apis = _apis_for(python)
+    if not apis:
+        return []
     locations: dict[str, list[tuple[str, int, str]]] = {}
     sources = _built_sources(info)
     # Symbols the package defines itself (compat shims), and macros that wrap a
@@ -234,7 +264,7 @@ def _removed_api_hits(info: SdistInfo) -> list[CHit]:
             name, body = match.group(1), match.group(2)
             defined.add(name)
             lineno = stripped.count("\n", 0, match.start()) + 1
-            if name in REMOVED_APIS:
+            if name in apis:
                 provided.add(name)
             elif any(word in body for word in REMOVED_GUARDS) or _is_guarded(
                 lines[lineno - 1][2], REMOVED_GUARDS
@@ -251,7 +281,7 @@ def _removed_api_hits(info: SdistInfo) -> list[CHit]:
                 continue
             if any(_opt_in(guard, defined, scripts) for guard in guards):
                 continue
-            for symbol in REMOVED_APIS:
+            for symbol in apis:
                 if symbol in provided:
                     continue
                 if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}\s*\(", line):
@@ -262,13 +292,15 @@ def _removed_api_hits(info: SdistInfo) -> list[CHit]:
     for symbol in sorted(locations):
         found = locations[symbol]
         path = found[0][0]
+        api = apis[symbol]
         evidence_items = tuple(item[2] for item in found[:3])
+        major, minor = api.since
         hits.append(
             CHit(
                 rule="c-api-removed",
                 message=(
-                    f"{path} calls {symbol}, which Python 3.15 removed "
-                    f"(use {REMOVED_APIS[symbol]}); the extension won't compile with "
+                    f"{path} calls {symbol}, which Python {major}.{minor} {api.phrase} "
+                    f"(use {api.replacement}); the extension won't compile with "
                     "current compilers, or won't import with older ones"
                 ),
                 evidence=evidence_items,
@@ -462,8 +494,7 @@ def check_c_api(info: SdistInfo, *, python: tuple[int, int], free_threaded: bool
     hits: list[CHit] = []
     if not _builds_extensions(info):
         return hits
-    if python >= (3, 15):
-        hits.extend(_removed_api_hits(info))
+    hits.extend(_removed_api_hits(info, python))
     if free_threaded:
         hit = _free_threading_hit(info, python)
         if hit is not None:
