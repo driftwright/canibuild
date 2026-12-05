@@ -391,8 +391,15 @@ cache directory (`~/.cache/canibuild` on Linux, or `$CANIBUILD_CACHE_DIR`).
 The action installs uv, runs canibuild with the code of the tag you pinned (or the PyPI
 release given in `version`), prints the report, adds it to the job summary, and fails the
 step when something will fail to build. The JSON report's path is in the `report` output.
-Check several targets with a matrix over `python` and `platform`; `verify` only builds
-when `platform` is the runner's own.
+`no-wheel-for-python` is a warning, so a job with the default `fail-on: error` still
+passes when a pin has no wheel for the target but no known build-breaking import. Use
+`fail-on: warning` if you want that to fail CI, which is usually what you want when
+checking 3.15 or 3.14t.
+
+A complete workflow that checks 3.12, 3.15 and 3.14t is in
+[`examples/github-action.yml`](examples/github-action.yml). Copy it to
+`.github/workflows/canibuild.yml`. `verify` only builds when `platform` is the runner's
+own.
 
 ## pre-commit
 
