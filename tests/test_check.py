@@ -475,6 +475,70 @@ def test_upgrade_falls_back_to_a_newer_sdist_without_the_problem(tmp_path: Path)
     )
 
 
+def test_missing_wheel_upgrade_only_counts_releases_with_a_wheel(tmp_path: Path) -> None:
+    clean = build_sdist({"m-1.0/setup.py": "from setuptools import setup\nsetup(name='m')\n"})
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "m",
+                "1.0",
+                wheels=["m-1.0-cp314-cp314-manylinux_2_17_x86_64.whl"],
+                sdist="m-1.0.tar.gz",
+            )
+        ),
+    )
+    wheel = {"packagetype": "bdist_wheel"}
+    releases = {
+        "1.0": [file_record("m-1.0.tar.gz")],
+        "1.1": [file_record("m-1.1.tar.gz")],
+        "1.2": [
+            file_record("m-1.2.tar.gz"),
+            file_record("m-1.2-cp314-cp314t-manylinux_2_17_x86_64.whl", **wheel),  # type: ignore[arg-type]
+        ],
+    }
+    index = index_for(
+        {
+            f"{BASE}/m/json": release_response(releases),
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/m-1.0.tar.gz": clean,
+            f"{FILES}/m-1.1.tar.gz": clean,
+        }
+    )
+
+    report = check(path, Target.parse("3.14t", "linux-x86_64"), index)
+
+    [finding] = by_rule(report, "no-wheel-for-python")
+    assert finding.fixes[0].summary == (
+        "Upgrade m to 1.2, the first newer release with a wheel for this target"
+    )
+
+
+def test_free_threaded_target_reports_a_limited_api_build(tmp_path: Path) -> None:
+    path = write_lock(tmp_path, lock_text(package("lim", "1.0", sdist="lim-1.0.tar.gz")))
+    sdist = build_sdist(
+        {
+            "lim-1.0/setup.py": "from setuptools import setup\nsetup()\n",
+            "lim-1.0/setup.cfg": "[bdist_wheel]\npy_limited_api = cp39\n",
+            "lim-1.0/src/lim.c": "int x;\n",
+        }
+    )
+    index = index_for(
+        {
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/lim-1.0.tar.gz": sdist,
+        }
+    )
+
+    report = check(path, Target.parse("3.14t", "linux-x86_64"), index)
+
+    [finding] = by_rule(report, "free-threading-limited-api")
+    assert finding.severity.value == "error"
+    for regular in ("3.14", "3.15t"):
+        other = check(path, Target.parse(regular, "linux-x86_64"), index)
+        assert by_rule(other, "free-threading-limited-api") == []
+
+
 GIT = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
 
