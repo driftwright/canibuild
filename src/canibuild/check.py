@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 from . import lockfiles, rules
@@ -175,6 +176,38 @@ def _with_fixes(
     return result
 
 
+def _binary_abis(wheels: Sequence[str], target: Target) -> list[str]:
+    """ABIs of the target platform's compiled wheels, e.g. ["cp313", "cp314"].
+
+    These are wheels for other Python versions or the other build (regular or
+    free-threaded): when a release has them but none for the target, installing on the
+    target quietly switches to a source build.
+    """
+    platforms = {tag.platform for tag in target.tags()}
+    abis: set[str] = set()
+    for filename in wheels:
+        try:
+            _, _, _, wheel_tags = parse_wheel_filename(filename)
+        except (InvalidWheelFilename, ValueError):
+            continue
+        for tag in wheel_tags:
+            if tag.platform in platforms and tag.abi != "none":
+                abis.add(tag.abi)
+    return sorted(abis, key=_abi_order)
+
+
+def _abi_order(abi: str) -> tuple[int, str]:
+    digits = "".join(character for character in abi if character.isdigit())
+    return (int(digits[1:] or 0) if digits else 0, abi)
+
+
+def _missing_wheel_message(abis: Sequence[str], target: Target) -> str:
+    return (
+        f"has compiled wheels for {', '.join(abis)} but none for {target.describe()}; "
+        "pip/uv will build it from the sdist"
+    )
+
+
 def _check_pin(
     pin: Pin,
     *,
@@ -234,8 +267,11 @@ def _check_pin(
 
         if any(wheel_is_compatible(filename, tags) for filename in wheels):
             return _PinResult(checked=1)
+        other_abis = _binary_abis(wheels, target)
+    else:
+        other_abis = []
 
-    notes = (f"no-binary applies to {pin.name}",) if forced_source else ()
+    notes: tuple[str, ...] = (f"no-binary applies to {pin.name}",) if forced_source else ()
 
     if no_build:
         finding = Finding(
@@ -319,7 +355,20 @@ def _check_pin(
     if sdist.url is None:
         raise SdistError(f"{sdist.filename}: no download URL")
     findings = analyze(sdist.url, sdist.filename, pin.version)
-    if not any(finding.severity.rank > Severity.INFO.rank for finding in findings):
+    problems = any(finding.severity.rank > Severity.INFO.rank for finding in findings)
+    if other_abis and not problems:
+        findings.append(
+            Finding(
+                package=pin.name,
+                version=pin.version,
+                severity=Severity.WARNING,
+                rule="no-wheel-for-python",
+                message=_missing_wheel_message(other_abis, target),
+            )
+        )
+    elif other_abis:
+        notes = notes + (f"compiled wheels exist only for {', '.join(other_abis)}",)
+    elif not problems:
         findings.append(
             Finding(
                 package=pin.name,

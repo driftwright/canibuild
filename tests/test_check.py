@@ -217,11 +217,74 @@ def test_cp313_wheel_falls_back_to_a_clean_sdist(tmp_path: Path) -> None:
 
     assert report.checked == 0
     assert report.builds_from_source == 1
-    finding = by_rule(report, "builds-from-source")[0]
-    assert finding.severity is Severity.INFO
+    assert by_rule(report, "builds-from-source") == []
+    finding = by_rule(report, "no-wheel-for-python")[0]
+    assert finding.severity is Severity.WARNING
     assert finding.message == (
-        "no wheel for CPython 3.12 on linux-x86_64; pip/uv will build it from the sdist"
+        "has compiled wheels for cp313 but none for CPython 3.12 on linux-x86_64; "
+        "pip/uv will build it from the sdist"
     )
+
+
+def test_regular_build_wheels_do_not_serve_free_threaded_python(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "cpkg",
+                "1.0.0",
+                wheels=[
+                    "cpkg-1.0.0-cp314-cp314-manylinux_2_17_x86_64.whl",
+                    "cpkg-1.0.0-cp39-abi3-manylinux_2_17_x86_64.whl",
+                    "cpkg-1.0.0-cp314-cp314-win_amd64.whl",
+                ],
+                sdist="cpkg-1.0.0.tar.gz",
+            )
+        ),
+    )
+    sdist = build_sdist({"cpkg-1.0.0/setup.py": "from setuptools import setup\nsetup()\n"})
+    index = index_for(
+        {
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/cpkg-1.0.0.tar.gz": sdist,
+        }
+    )
+
+    report = check(path, Target.parse("3.14t", "linux-x86_64"), index)
+
+    [finding] = by_rule(report, "no-wheel-for-python")
+    assert finding.message == (
+        "has compiled wheels for abi3, cp314 but none for CPython 3.14t (free-threaded) "
+        "on linux-x86_64; pip/uv will build it from the sdist"
+    )
+    assert check(path, Target.parse("3.14", "linux-x86_64"), index).findings == []
+
+
+def test_missing_wheel_note_is_added_to_real_problems(tmp_path: Path) -> None:
+    path = write_lock(
+        tmp_path,
+        lock_text(
+            package(
+                "cpkg",
+                "1.0.0",
+                wheels=["cpkg-1.0.0-cp313-cp313-linux_x86_64.whl"],
+                sdist="cpkg-1.0.0.tar.gz",
+            )
+        ),
+    )
+    sdist = build_sdist({"cpkg-1.0.0/setup.py": "import pkg_resources\n"})
+    index = index_for(
+        {
+            f"{BASE}/setuptools/json": setuptools_response(),
+            f"{FILES}/cpkg-1.0.0.tar.gz": sdist,
+        }
+    )
+
+    report = check(path, TARGET, index)
+
+    assert by_rule(report, "no-wheel-for-python") == []
+    [finding] = by_rule(report, "pkg-resources")
+    assert "compiled wheels exist only for cp313" in finding.evidence
 
 
 def test_windows_only_wheel_without_sdist_is_an_error(tmp_path: Path) -> None:
