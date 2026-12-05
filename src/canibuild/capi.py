@@ -396,9 +396,33 @@ def _free_threading_hit(info: SdistInfo, python: tuple[int, int]) -> CHit | None
     )
 
 
+_PURE_BACKENDS = ("flit_core.buildapi",)
+_SETUPTOOLS_BACKENDS = ("setuptools.build_meta", "setuptools.build_meta:__legacy__")
+
+
+def _builds_extensions(info: SdistInfo) -> bool:
+    """False when the sdist clearly builds a pure-Python wheel.
+
+    sip, for example, ships C templates for the modules it generates but declares no
+    extensions of its own: setuptools with no setup.py and no ext-modules.
+    """
+    if info.build_backend in _PURE_BACKENDS:
+        return False
+    if info.build_backend not in _SETUPTOOLS_BACKENDS or info.setup_py is not None:
+        return True
+    tool = (info.pyproject or {}).get("tool")
+    setuptools_table = tool.get("setuptools") if isinstance(tool, dict) else None
+    if isinstance(setuptools_table, dict) and "ext-modules" in setuptools_table:
+        return True
+    setup_cfg = info.files.get("setup.cfg", "")
+    return "ext_modules" in setup_cfg
+
+
 def check_c_api(info: SdistInfo, *, python: tuple[int, int], free_threaded: bool) -> list[CHit]:
     """Return C API findings for one sdist."""
     hits: list[CHit] = []
+    if not _builds_extensions(info):
+        return hits
     if python >= (3, 15):
         hits.extend(_removed_api_hits(info))
     if free_threaded:

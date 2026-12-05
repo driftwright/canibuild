@@ -257,3 +257,18 @@ def test_header_included_by_a_source_is_checked(build_sdist: Builder) -> None:
 
     [hit] = removed(info)
     assert hit.evidence == ("include/inner.h:1: PyWeakref_GetObject(ref);",)
+
+
+def test_c_templates_in_a_pure_setuptools_project_are_not_flagged(build_sdist: Builder) -> None:
+    pyproject = (
+        '[build-system]\nrequires = ["setuptools>=77"]\n'
+        'build-backend = "setuptools.build_meta"\n[project]\nname = "demo"\n'
+    )
+    files = {"pyproject.toml": pyproject, "pkg/module/source/qtlib.c": "PyWeakref_GetObject(r);\n"}
+
+    assert removed(make_info(build_sdist, files)) == []
+
+    files["pyproject.toml"] += (
+        '[tool.setuptools]\next-modules = [{name = "m", sources = ["m.c"]}]\n'
+    )
+    assert len(removed(make_info(build_sdist, files))) == 1
