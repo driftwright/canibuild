@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-05)
 
 - `--verify` builds packages with a `no-wheel-for-python` warning on the target Python
   and reports `builds`, or `fails` with the first error the build printed; a failing
