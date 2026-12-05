@@ -1,0 +1,195 @@
+"""Tests for the static C API checks."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from canibuild.capi import check_c_api
+from canibuild.sdist import SdistInfo, inspect_sdist
+
+Builder = Callable[[dict[str, str]], tuple[bytes, str]]
+
+
+def make_info(build_sdist: Builder, files: dict[str, str]) -> SdistInfo:
+    archive = {f"demo-1.0/{path}": text for path, text in files.items()}
+    data, filename = build_sdist(archive)
+    return inspect_sdist(data, filename)
+
+
+def removed(info: SdistInfo, python: tuple[int, int] = (3, 15)) -> list:
+    return check_c_api(info, python=python, free_threaded=False)
+
+
+def limited(info: SdistInfo, python: tuple[int, int], free_threaded: bool = True) -> list:
+    return check_c_api(info, python=python, free_threaded=free_threaded)
+
+
+def test_unguarded_removed_api_is_flagged_for_315(build_sdist: Builder) -> None:
+    info = make_info(
+        build_sdist,
+        {"src/ext.c": "PyObject *o = PyWeakref_GetObject(ref);\n"},
+    )
+
+    hits = removed(info)
+
+    assert len(hits) == 1
+    assert hits[0].rule == "c-api-removed"
+    assert "PyWeakref_GetObject" in hits[0].message
+    assert hits[0].evidence == ("src/ext.c:1: PyObject *o = PyWeakref_GetObject(ref);",)
+
+
+def test_removed_api_is_not_flagged_for_314(build_sdist: Builder) -> None:
+    info = make_info(build_sdist, {"src/ext.c": "PyWeakref_GetObject(ref);\n"})
+
+    assert removed(info, python=(3, 14)) == []
+
+
+def test_removed_api_is_not_flagged_when_version_guarded(build_sdist: Builder) -> None:
+    source = "#if PY_VERSION_HEX < 0x030F0000\nPyWeakref_GetObject(ref);\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_in_comments_and_strings_is_not_flagged(build_sdist: Builder) -> None:
+    source = (
+        "/* PyWeakref_GetObject(ref); */\n"
+        "// PyWeakref_GetObject(ref);\n"
+        'const char *text = "PyWeakref_GetObject(ref)";\n'
+    )
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_defined_by_the_project_is_not_flagged(build_sdist: Builder) -> None:
+    source = "#define PyWeakref_GetObject(ref) PyWeakref_GetRef(ref)\nPyWeakref_GetObject(ref);\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_in_an_else_branch_of_a_version_guard_is_not_flagged(
+    build_sdist: Builder,
+) -> None:
+    source = "#if PY_VERSION_HEX >= 0x030F0000\n#else\nPyWeakref_GetObject(ref);\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert removed(info) == []
+
+
+def test_removed_api_in_a_cpp_file_is_flagged(build_sdist: Builder) -> None:
+    info = make_info(build_sdist, {"src/ext.cpp": "PyWeakref_GetObject(ref);\n"})
+
+    hits = removed(info)
+
+    assert [hit.rule for hit in hits] == ["c-api-removed"]
+    assert hits[0].evidence[0].startswith("src/ext.cpp:1:")
+
+
+def test_setup_cfg_limited_api_is_flagged_for_free_threaded_313_and_314(
+    build_sdist: Builder,
+) -> None:
+    info = make_info(
+        build_sdist,
+        {"setup.cfg": "[bdist_wheel]\npy_limited_api = cp39\n"},
+    )
+
+    for python in ((3, 13), (3, 14)):
+        hits = limited(info, python)
+        assert [hit.rule for hit in hits] == ["free-threading-limited-api"]
+        assert hits[0].message == (
+            "builds with the limited C API (py_limited_api=cp39 in setup.cfg), "
+            "which free-threaded Python 3.13 and 3.14 can't compile"
+        )
+        assert hits[0].evidence[0].startswith("setup.cfg:2:")
+
+
+def test_setup_cfg_limited_api_is_not_flagged_for_regular_314_or_315t(
+    build_sdist: Builder,
+) -> None:
+    info = make_info(
+        build_sdist,
+        {"setup.cfg": "[bdist_wheel]\npy_limited_api = cp39\n"},
+    )
+
+    assert limited(info, (3, 14), free_threaded=False) == []
+    assert limited(info, (3, 15), free_threaded=True) == []
+
+
+def test_setup_py_options_dict_limited_api_is_flagged(build_sdist: Builder) -> None:
+    setup_py = (
+        "from setuptools import setup\n"
+        "setup(name='demo', options={'bdist_wheel': {'py_limited_api': 'cp39'}})\n"
+    )
+    info = make_info(build_sdist, {"setup.py": setup_py})
+
+    hits = limited(info, (3, 13))
+
+    assert [hit.rule for hit in hits] == ["free-threading-limited-api"]
+    assert "py_limited_api=cp39 in setup.py" in hits[0].message
+    assert hits[0].evidence[0].startswith("setup.py:2:")
+
+
+def test_setup_py_options_with_a_non_literal_value_is_not_flagged(
+    build_sdist: Builder,
+) -> None:
+    setup_py = (
+        "from setuptools import setup\n"
+        "value = 'cp39'\n"
+        "setup(name='demo', options={'bdist_wheel': {'py_limited_api': value}})\n"
+    )
+    info = make_info(build_sdist, {"setup.py": setup_py})
+
+    assert limited(info, (3, 13)) == []
+
+
+def test_define_macros_limited_api_is_flagged(build_sdist: Builder) -> None:
+    setup_py = (
+        "from setuptools import Extension, setup\n"
+        "setup(ext_modules=[Extension('demo', ['demo.c'], "
+        "define_macros=[('Py_LIMITED_API', '0x03090000')])])\n"
+    )
+    info = make_info(build_sdist, {"setup.py": setup_py})
+
+    hits = limited(info, (3, 14))
+
+    assert [hit.rule for hit in hits] == ["free-threading-limited-api"]
+    assert "Py_LIMITED_API in define_macros" in hits[0].message
+    assert hits[0].evidence[0].startswith("setup.py:2:")
+
+
+def test_c_source_limited_api_define_is_flagged_when_unguarded(
+    build_sdist: Builder,
+) -> None:
+    info = make_info(
+        build_sdist,
+        {"src/ext.c": "#define Py_LIMITED_API 0x03090000\n"},
+    )
+
+    hits = limited(info, (3, 13))
+
+    assert [hit.rule for hit in hits] == ["free-threading-limited-api"]
+    assert "Py_LIMITED_API in src/ext.c" in hits[0].message
+    assert hits[0].evidence[0].startswith("src/ext.c:1:")
+
+
+def test_c_source_limited_api_define_is_not_flagged_within_gil_guard(
+    build_sdist: Builder,
+) -> None:
+    source = "#ifndef Py_GIL_DISABLED\n#define Py_LIMITED_API 0x03090000\n#endif\n"
+    info = make_info(build_sdist, {"src/ext.c": source})
+
+    assert limited(info, (3, 13)) == []
+
+
+def test_removed_api_hits_are_one_per_symbol_with_three_locations(
+    build_sdist: Builder,
+) -> None:
+    source = "".join(f"PyWeakref_GetObject(ref{i});\n" for i in range(4))
+    info = make_info(build_sdist, {"src/ext.c": source, "src/other.c": source})
+
+    hits = removed(info)
+
+    assert len(hits) == 1
+    assert len(hits[0].evidence) == 3

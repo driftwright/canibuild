@@ -1,0 +1,355 @@
+"""Static checks for C API use that fails on new Python versions."""
+
+from __future__ import annotations
+
+import ast
+import configparser
+import re
+from dataclasses import dataclass
+
+from .sdist import SdistInfo
+
+# Removed in Python 3.15:
+# https://docs.python.org/3.15/whatsnew/3.15.html#removed-c-apis
+# (gh-133612, gh-133644, gh-138886)
+REMOVED_APIS: dict[str, str] = {
+    "PyUnicode_AsDecodedObject": "PyCodec_Decode",
+    "PyUnicode_AsDecodedUnicode": "PyCodec_Decode",
+    "PyUnicode_AsEncodedObject": "PyCodec_Encode",
+    "PyUnicode_AsEncodedUnicode": "PyCodec_Encode",
+    "PyImport_ImportModuleNoBlock": "PyImport_ImportModule",
+    "PyWeakref_GetObject": "PyWeakref_GetRef",
+    "PyWeakref_GET_OBJECT": "PyWeakref_GetRef",
+    "PySys_ResetWarnOptions": "clear sys.warnoptions",
+    "Py_GetExecPrefix": 'PyConfig_Get("exec_prefix")',
+    "Py_GetPath": 'PyConfig_Get("path")',
+    "Py_GetPrefix": 'PyConfig_Get("prefix")',
+    "Py_GetProgramFullPath": 'PyConfig_Get("program_name")',
+    "Py_GetProgramName": 'PyConfig_Get("program_name")',
+    "Py_GetPythonHome": 'PyConfig_Get("home")',
+}
+
+REMOVED_GUARDS = (
+    "PY_VERSION_HEX",
+    "PY_MINOR_VERSION",
+    "PY_MAJOR_VERSION",
+    "Py_LIMITED_API",
+    "CYTHON_",
+    "PYPY_VERSION",
+)
+LIMITED_API_GUARDS = ("Py_GIL_DISABLED", "PY_VERSION_HEX")
+
+# CPython 3.13 and 3.14 Include/Python.h has:
+# #if defined(Py_LIMITED_API) && defined(Py_GIL_DISABLED)
+# #  error "The limited API is not currently supported in the free-threaded build"
+# (gh-111506). setuptools bdist_wheel also rejects py_limited_api together with
+# Py_GIL_DISABLED on 3.14 and older. Python 3.15 added abi3t (PEP 803), so 3.15t
+# is not limited by this.
+FREETHREADING_LIMITED = {(3, 13), (3, 14)}
+LIMITED_API_OPTIONS = ("py_limited_api", "py-limited-api")
+
+
+@dataclass(frozen=True)
+class CHit:
+    rule: str
+    message: str
+    evidence: tuple[str, ...]
+
+
+def _strip_comments_and_strings(text: str) -> str:
+    """Blank C comments and literals, keeping offsets and line numbers."""
+    chars = list(text)
+    index = 0
+    state = "normal"
+    while index < len(text):
+        char = text[index]
+        if state == "normal":
+            if char == "/" and index + 1 < len(text) and text[index + 1] == "*":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                state = "block"
+            elif char == "/" and index + 1 < len(text) and text[index + 1] == "/":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                state = "line"
+            elif char == '"':
+                chars[index] = " "
+                index += 1
+                state = "string"
+            elif char == "'":
+                chars[index] = " "
+                index += 1
+                state = "char"
+            else:
+                index += 1
+        elif state == "line":
+            if char == "\n":
+                state = "normal"
+            else:
+                chars[index] = " "
+            index += 1
+        elif state == "block":
+            if char == "*" and index + 1 < len(text) and text[index + 1] == "/":
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                state = "normal"
+            else:
+                if char != "\n":
+                    chars[index] = " "
+                index += 1
+        else:
+            quote = '"' if state == "string" else "'"
+            if char == "\\":
+                chars[index] = " "
+                if index + 1 < len(text):
+                    if text[index + 1] != "\n":
+                        chars[index + 1] = " "
+                    index += 2
+                else:
+                    index += 1
+            elif char == quote:
+                chars[index] = " "
+                index += 1
+                state = "normal"
+            elif char == "\n":
+                state = "normal"
+                index += 1
+            else:
+                chars[index] = " "
+                index += 1
+    return "".join(chars)
+
+
+def _lines_with_guards(text: str) -> list[tuple[int, str, tuple[str, ...]]]:
+    """Return each line with the preprocessor conditions enclosing it."""
+    stack: list[str] = []
+    result: list[tuple[int, str, tuple[str, ...]]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        directive = stripped[1:].lstrip() if stripped.startswith("#") else ""
+        keyword = directive.split(None, 1)[0] if directive else ""
+        condition = directive[len(keyword) :].strip() if keyword else ""
+        if keyword in {"if", "ifdef", "ifndef"}:
+            stack.append(condition)
+        elif keyword == "elif" and stack:
+            stack[-1] += " " + condition
+        elif keyword == "else" and stack:
+            stack[-1] += " #else"
+        elif keyword == "endif" and stack:
+            stack.pop()
+        result.append((lineno, stripped, tuple(stack)))
+    return result
+
+
+def _is_guarded(guards: tuple[str, ...], words: tuple[str, ...]) -> bool:
+    return any(word in guard for guard in guards for word in words)
+
+
+def _source_line(text: str, lineno: int) -> str:
+    lines = text.splitlines()
+    if 1 <= lineno <= len(lines):
+        return lines[lineno - 1].strip()[:120]
+    return ""
+
+
+def _removed_api_hits(info: SdistInfo) -> list[CHit]:
+    locations: dict[str, list[tuple[str, int, str]]] = {}
+    for path in sorted(info.c_sources):
+        text = info.c_sources[path]
+        stripped = _strip_comments_and_strings(text)
+        provided = {
+            symbol
+            for symbol in REMOVED_APIS
+            if re.search(rf"^\s*#\s*define\s+{re.escape(symbol)}\b", stripped, re.M)
+        }
+        for lineno, line, guards in _lines_with_guards(stripped):
+            if _is_guarded(guards, REMOVED_GUARDS):
+                continue
+            for symbol in REMOVED_APIS:
+                if symbol in provided:
+                    continue
+                if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}\s*\(", line):
+                    continue
+                evidence = f"{path}:{lineno}: {_source_line(text, lineno)}"
+                locations.setdefault(symbol, []).append((path, lineno, evidence))
+    hits: list[CHit] = []
+    for symbol in sorted(locations):
+        found = locations[symbol]
+        path = found[0][0]
+        evidence_items = tuple(item[2] for item in found[:3])
+        hits.append(
+            CHit(
+                rule="c-api-removed",
+                message=(
+                    f"{path} calls {symbol}, which Python 3.15 removed "
+                    f"(use {REMOVED_APIS[symbol]}); the extension won't compile with "
+                    "current compilers, or won't import with older ones"
+                ),
+                evidence=evidence_items,
+            )
+        )
+    return hits
+
+
+def _call_name(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _literal_string(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _setup_cfg_limited_api(text: str) -> tuple[str, int, str] | None:
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    if not parser.has_section("bdist_wheel"):
+        return None
+    for option in LIMITED_API_OPTIONS:
+        if not parser.has_option("bdist_wheel", option):
+            continue
+        value = parser.get("bdist_wheel", option).strip()
+        if not re.fullmatch(r"cp\d+", value, re.I):
+            continue
+        line = 1
+        pattern = re.compile(r"^\s*py[-_]limited[-_]api\s*[:=]", re.I)
+        for lineno, source in enumerate(text.splitlines(), 1):
+            if pattern.match(source):
+                line = lineno
+                break
+        return value, line, option
+    return None
+
+
+def _setup_py_options_limited_api(text: str) -> list[tuple[str, int]]:
+    try:
+        tree = ast.parse(text, filename="setup.py")
+    except SyntaxError:
+        return []
+    found: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _call_name(node.func) != "setup":
+            continue
+        for keyword in node.keywords:
+            if keyword.arg != "options" or not isinstance(keyword.value, ast.Dict):
+                continue
+            for key, value in zip(keyword.value.keys, keyword.value.values, strict=False):
+                if _literal_string(key) != "bdist_wheel" or not isinstance(value, ast.Dict):
+                    continue
+                for inner_key, inner_value in zip(value.keys, value.values, strict=False):
+                    if _literal_string(inner_key) not in LIMITED_API_OPTIONS:
+                        continue
+                    literal = _literal_string(inner_value)
+                    if literal is not None:
+                        found.append((literal, inner_value.lineno))
+    return found
+
+
+def _module_level_extension_calls(tree: ast.AST) -> list[ast.Call]:
+    calls: list[ast.Call] = []
+
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.Call) and _call_name(node.func) == "Extension":
+            calls.append(node)
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            walk(child)
+
+    walk(tree)
+    return calls
+
+
+def _setup_py_define_macros(text: str) -> list[int]:
+    try:
+        tree = ast.parse(text, filename="setup.py")
+    except SyntaxError:
+        return []
+    found: list[int] = []
+    for call in _module_level_extension_calls(tree):
+        for keyword in call.keywords:
+            if keyword.arg != "define_macros" or not isinstance(
+                keyword.value, (ast.List, ast.Tuple)
+            ):
+                continue
+            for element in keyword.value.elts:
+                if not isinstance(element, (ast.List, ast.Tuple)) or not element.elts:
+                    continue
+                if _literal_string(element.elts[0]) == "Py_LIMITED_API":
+                    found.append(element.lineno)
+    return found
+
+
+def _limited_api_c_hits(info: SdistInfo) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    pattern = re.compile(r"^\s*#\s*define\s+Py_LIMITED_API\b")
+    for path in sorted(info.c_sources):
+        text = info.c_sources[path]
+        stripped = _strip_comments_and_strings(text)
+        for lineno, line, guards in _lines_with_guards(stripped):
+            if not pattern.match(line):
+                continue
+            if _is_guarded(guards, LIMITED_API_GUARDS):
+                continue
+            where = f"Py_LIMITED_API in {path}"
+            found.append((where, f"{path}:{lineno}: {_source_line(text, lineno)}"))
+    return found
+
+
+def _free_threading_hit(info: SdistInfo, python: tuple[int, int]) -> CHit | None:
+    if python not in FREETHREADING_LIMITED:
+        return None
+    where: list[str] = []
+    evidence: list[str] = []
+
+    setup_cfg = info.files.get("setup.cfg")
+    if setup_cfg is not None:
+        result = _setup_cfg_limited_api(setup_cfg)
+        if result is not None:
+            value, line, option = result
+            where.append(f"{option}={value} in setup.cfg")
+            evidence.append(f"setup.cfg:{line}: {_source_line(setup_cfg, line)}")
+
+    setup_py = info.setup_py
+    if setup_py is not None:
+        for value, line in _setup_py_options_limited_api(setup_py):
+            where.append(f"py_limited_api={value} in setup.py")
+            evidence.append(f"setup.py:{line}: {_source_line(setup_py, line)}")
+        for line in _setup_py_define_macros(setup_py):
+            where.append("Py_LIMITED_API in define_macros in setup.py")
+            evidence.append(f"setup.py:{line}: {_source_line(setup_py, line)}")
+
+    for description, location in _limited_api_c_hits(info):
+        where.append(description)
+        evidence.append(location)
+
+    if not where:
+        return None
+    return CHit(
+        rule="free-threading-limited-api",
+        message=(
+            f"builds with the limited C API ({', '.join(where)}), which free-threaded "
+            "Python 3.13 and 3.14 can't compile"
+        ),
+        evidence=tuple(evidence),
+    )
+
+
+def check_c_api(info: SdistInfo, *, python: tuple[int, int], free_threaded: bool) -> list[CHit]:
+    """Return C API findings for one sdist."""
+    hits: list[CHit] = []
+    if python >= (3, 15):
+        hits.extend(_removed_api_hits(info))
+    if free_threaded:
+        hit = _free_threading_hit(info, python)
+        if hit is not None:
+            hits.append(hit)
+    return hits

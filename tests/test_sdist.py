@@ -90,6 +90,43 @@ def test_native_sources_are_detected(build_sdist: Builder) -> None:
     assert not inspect_sdist(data, filename).has_native_sources
 
 
+def test_c_sources_are_collected_from_an_archive(build_sdist: Builder) -> None:
+    data, filename = build_sdist(
+        {
+            "pkg-1.0/setup.py": "",
+            "pkg-1.0/src/ext.c": "int x;",
+            "pkg-1.0/src/ext.h": "int y;",
+            "pkg-1.0/src/ext.cpp": "int z;",
+            "pkg-1.0/src/ext.hpp": "int w;",
+            "pkg-1.0/src/rust.rs": "fn main() {}",
+            "pkg-1.0/README.md": "readme",
+        }
+    )
+
+    info = inspect_sdist(data, filename)
+
+    assert set(info.c_sources) == {
+        "src/ext.c",
+        "src/ext.h",
+        "src/ext.cpp",
+        "src/ext.hpp",
+    }
+    assert info.c_sources["src/ext.c"] == "int x;"
+
+
+def test_c_sources_are_collected_from_a_tree(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    (root / "src" / "include").mkdir(parents=True)
+    (root / "src" / "ext.c").write_text("int x;")
+    (root / "src" / "include" / "ext.hpp").write_text("int y;")
+    (root / "src" / "README.md").write_text("readme")
+    (root / "big.c").write_bytes(b"x" * (MAX_FILE_SIZE + 1))
+
+    info = inspect_tree(root)
+
+    assert set(info.c_sources) == {"src/ext.c", "src/include/ext.hpp"}
+
+
 def test_unsafe_members_are_ignored(build_sdist: Builder) -> None:
     data, filename = build_sdist(
         {

@@ -10,7 +10,7 @@ import stat
 import sys
 import tarfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -23,7 +23,9 @@ MAX_FILE_SIZE = 512 * 1024
 MAX_FILES = 400
 MAX_PYTHON_DEPTH = 3
 MAX_TREE_ENTRIES = 5000
+MAX_C_FILES = 300
 NATIVE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".pyx", ".f", ".f90", ".rs", ".cu"}
+C_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp"}
 SKIP_DIRECTORIES = {
     ".git",
     ".hg",
@@ -51,6 +53,7 @@ class SdistInfo:
     files: dict[str, str]
     has_native_sources: bool
     commit: str | None = None
+    c_sources: dict[str, str] = field(default_factory=dict)
 
     @property
     def setup_py(self) -> str | None:
@@ -188,6 +191,16 @@ def _build_info(
             break
         files[path] = content.decode("utf-8", errors="replace")
 
+    c_sources: dict[str, str] = {}
+    for path, content in contents.items():
+        if len(c_sources) >= MAX_C_FILES:
+            break
+        if PurePosixPath(path).suffix.lower() not in C_SUFFIXES:
+            continue
+        if content is None or len(content) > MAX_FILE_SIZE:
+            continue
+        c_sources[path] = content.decode("utf-8", errors="replace")
+
     has_native_sources = any(
         PurePosixPath(path).suffix.lower() in NATIVE_SUFFIXES for path in contents
     ) or any(
@@ -201,6 +214,7 @@ def _build_info(
         build_backend=build_backend,
         files=files,
         has_native_sources=has_native_sources,
+        c_sources=c_sources,
     )
 
 
