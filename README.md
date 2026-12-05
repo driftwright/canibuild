@@ -272,8 +272,21 @@ the Homebrew formula on macOS. The table is deliberately small:
 | `libxml/*.h` | libxml2-dev | libxml2-devel | libxml2-dev | libxml2 |
 | `libxslt/*.h`, `libexslt/*.h` | libxslt1-dev | libxslt-devel | libxslt-dev | libxslt |
 
-Builds that check for a library before compiling, as Pillow does for lcms2, print no
-compiler error, so they get no hint.
+Some builds look for a library before compiling and say so in their own words. Only
+these exact messages get a hint:
+
+| Message | Package (apt / dnf / apk / Homebrew) |
+| --- | --- |
+| Pillow: `*** LITTLECMS2 support not available` | liblcms2-dev / lcms2-devel / lcms2-dev / little-cms2 |
+| Pillow: `*** FREETYPE2 support not available` | libfreetype-dev / freetype-devel / freetype-dev / freetype |
+| Pillow: `*** WEBP support not available` | libwebp-dev / libwebp-devel / libwebp-dev / webp |
+| Pillow: `*** LIBAVIF support not available` | libavif-dev / libavif-devel / libavif-dev / libavif |
+| Pillow: `could not be found for zlib, a required dependency` | the `zlib.h` row above |
+| Pillow: `could not be found for jpeg, a required dependency` | the `jpeglib.h` row above |
+| psycopg2: `Error: pg_config executable not found` | libpq-dev / libpq-devel / libpq-dev / libpq (then put `$(brew --prefix libpq)/bin` on `PATH`) |
+
+Pillow's other optional libraries (libtiff, OpenJPEG, libimagequant, raqm, XCB) don't
+add an extension module of their own, so leaving them out is not reported.
 
 Builds run in parallel, `--verify-jobs` at a time (default: half the CPUs, at most 4);
 output keeps the report's order whichever build finishes first. With several lockfiles,
@@ -338,8 +351,8 @@ canibuild [check] LOCKFILE... [--python X.Y] [--platform P] [--format text|json]
   With several lockfiles, the run fails if any of them does. Usage errors and unreadable
   lockfiles exit with 2.
 
-Downloaded sdists are cached in the user cache directory (`~/.cache/canibuild` on Linux,
-or `$CANIBUILD_CACHE_DIR`).
+Downloaded sdists, and the file lists `--verify` reads from wheels, are cached in the user
+cache directory (`~/.cache/canibuild` on Linux, or `$CANIBUILD_CACHE_DIR`).
 
 ## GitHub Action
 

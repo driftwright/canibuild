@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Hints for libraries a build checks for before compiling, when the message is
+  unambiguous: Pillow's optional lcms2, FreeType, libwebp and libavif and its required
+  zlib and libjpeg, and psycopg2's missing `pg_config`.
+- The file lists `--verify` reads from wheels are cached on disk (`wheel-files/` in the
+  cache directory), so repeated runs don't fetch them again.
+- A failed build's detail includes an exception's message when it is on the next line,
+  such as Pillow's `RequiredDependencyException`, instead of uv's "Failed to build".
+
 ## 0.7.0 (2026-12-05)
 
 - `--verify` compares a successful source build with the release's closest compiled
