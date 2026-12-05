@@ -15,6 +15,7 @@ from .model import Report, Severity
 from .pypi import Index, default_cache_dir
 from .report import render_json, render_text
 from .target import Target
+from .verify import verify
 
 _TOOL_NAMES = {"uv": "uv", "uv-pip": "uv pip", "pip": "pip", "poetry": "poetry"}
 _ALL_TOOLS = ("uv", "uv pip", "pip", "poetry")
@@ -39,6 +40,15 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--cache-dir", metavar="DIR")
     parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--jobs", type=int, default=8, metavar="N")
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help=(
+            "build each package with a finding using uv and record the result; "
+            "a finding the build refutes no longer counts toward --fail-on"
+        ),
+    )
+    parser.add_argument("--verify-timeout", type=float, default=900.0, metavar="SECONDS")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--version", action="version", version=f"canibuild {__version__}")
     return parser
@@ -60,7 +70,11 @@ def _failed(report: Report, fail_on: str) -> bool:
     if fail_on == "never":
         return False
     threshold = Severity.ERROR if fail_on == "error" else Severity.WARNING
-    return any(finding.severity.rank >= threshold.rank for finding in report.findings)
+    return any(
+        finding.severity.rank >= threshold.rank
+        and not (finding.verification is not None and finding.verification.status == "refuted")
+        for finding in report.findings
+    )
 
 
 def _within_requires_python(path: Path, target: Target, *, explicit: bool) -> Target:
@@ -120,6 +134,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.jobs < 1:
         print("canibuild: --jobs must be at least 1", file=sys.stderr)
         return 2
+    if args.verify_timeout <= 0:
+        print("canibuild: --verify-timeout must be greater than 0", file=sys.stderr)
+        return 2
     try:
         base_target = Target.parse(args.python, args.platform)
     except ValueError as exc:
@@ -142,10 +159,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         try:
             target = _within_requires_python(path, base_target, explicit=args.python is not None)
-            reports.append(check(path, target, index, tools=_tools(args.tool), jobs=args.jobs))
+            report = check(path, target, index, tools=_tools(args.tool), jobs=args.jobs)
         except lockfiles.LockfileError as exc:
             print(f"canibuild: {exc}", file=sys.stderr)
             return 2
+        if args.verify:
+            report = verify(
+                report,
+                target,
+                timeout=args.verify_timeout,
+                progress=lambda message: print(f"canibuild: {message}", file=sys.stderr),
+            )
+        reports.append(report)
 
     if args.format == "json":
         if len(reports) == 1:

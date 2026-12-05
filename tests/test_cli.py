@@ -12,7 +12,7 @@ import pytest
 
 from canibuild import __version__, cli
 from canibuild.lockfiles import LockfileError
-from canibuild.model import Finding, Report, Severity
+from canibuild.model import Finding, Report, Severity, Verification
 from canibuild.target import Target
 
 
@@ -251,3 +251,61 @@ def test_several_lockfiles_fail_if_any_fails(
     assert cli.main([str(clean), str(broken), "--format", "json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert [item["lockfile"] for item in payload] == [str(clean), str(broken)]
+
+
+def test_verify_calls_verify_and_prints_progress(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = sample(report(tmp_path), finding(Severity.ERROR))
+    install_check(monkeypatch, result)
+    calls: dict[str, object] = {}
+
+    def fake_verify(report: Report, target: Target, **kwargs: object) -> Report:
+        calls["report"] = report
+        calls["target"] = target
+        calls["kwargs"] = kwargs
+        progress = kwargs.get("progress")
+        assert callable(progress)
+        progress("building demo 1.0 to verify...")
+        return report
+
+    monkeypatch.setattr(cli, "verify", fake_verify)
+
+    assert cli.main(["--verify", str(lockfile)]) == 1
+    assert calls["report"] is result
+    assert calls["kwargs"]["timeout"] == 900.0  # type: ignore[index]
+    assert "canibuild: building demo 1.0 to verify..." in capsys.readouterr().err
+
+
+def test_refuted_finding_does_not_fail_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    tmp_path: Path,
+) -> None:
+    refuted = Finding(
+        package="demo",
+        version="1.0",
+        severity=Severity.ERROR,
+        rule="pkg-resources",
+        message="m",
+        verification=Verification("refuted", "built without errors"),
+    )
+    install_check(monkeypatch, sample(report(tmp_path), refuted))
+
+    assert cli.main([str(lockfile)]) == 0
+    assert cli.main(["--fail-on", "warning", str(lockfile)]) == 0
+
+
+def test_verify_timeout_must_be_positive(
+    monkeypatch: pytest.MonkeyPatch,
+    lockfile: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    install_check(monkeypatch, report(tmp_path))
+
+    assert cli.main(["--verify", "--verify-timeout", "0", str(lockfile)]) == 2
+    assert "--verify-timeout must be greater than 0" in capsys.readouterr().err
