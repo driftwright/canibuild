@@ -89,6 +89,25 @@ is reported as a warning, since it fails only if that code runs during the build
 Packages that build from source with no known problem are listed as such, with a note
 when they compile native code.
 
+### Git, path and URL dependencies
+
+Dependencies that installers fetch directly are always built from source, so canibuild
+checks them with the same rules:
+
+- **git** (`source = { git = ... }` in `uv.lock`, `vcs` in `pylock.toml`,
+  `name @ git+https://...@rev` or `-e git+...` in requirements): fetched with
+  `git fetch --depth 1` at the locked commit (or the branch or tag the requirement names),
+  with hooks disabled and no submodules, then read like an sdist. Checkouts of a pinned
+  commit are cached. When the requirement names a branch or tag, or nothing, the report
+  says which commit was checked.
+- **path** (`directory`, `path` and non-root `editable` sources, `./dir`, `file:` URLs):
+  the local directory or archive is read in place, relative to the lockfile.
+- **URL** (`source = { url = ... }`, `archive` in `pylock.toml`, `name @ https://...`):
+  sdists are downloaded and read; a wheel URL is only checked against the target's tags.
+
+Findings for these show where the code came from, and `--verify` builds them from the same
+reference (`name @ git+URL@commit`), so a git build needs access to that git host.
+
 The setuptools version a build would get is worked out from the sdist's own
 `build-system.requires` (or pip's and uv's default of `setuptools>=40.8.0` when it has
 none) and the setuptools releases on PyPI, so a package that already caps
@@ -123,7 +142,9 @@ error or warning, it builds that sdist in a throwaway environment with uv
 (`uv pip install --no-deps --no-binary PKG`, from PyPI only, isolated from your uv config),
 and records whether the build really fails the way canibuild said. When the finding has a
 build constraint such as `setuptools<82`, it builds once more with that constraint to show
-whether the fix works.
+whether the fix works. For a missing build requirement such as `torch`, it builds once more
+with the requirement added through uv's `extra-build-dependencies`, and shows the next error
+if the build still fails (for `flash-attn` that is `CUDA_HOME` not being set).
 
 ```console
 $ canibuild examples/broken/requirements.txt --python 3.12 --verify --tool uv-pip
@@ -153,7 +174,7 @@ Each finding gets one of these results:
 | `fails-differently` | The build failed, but not with that error. The last error line is shown. |
 | `refuted` | The build succeeded. The finding no longer counts toward `--fail-on`. |
 | `timeout` | No result within `--verify-timeout` seconds (default 900). |
-| `skipped` | uv isn't installed, the target platform isn't this machine, or uv couldn't create an environment for the target Python. |
+| `skipped` | uv isn't installed, the target platform isn't this machine (the detail names both), or uv couldn't create an environment for the target Python. |
 
 Builds run one at a time, so `--verify` takes as long as the flagged builds do; large
 native packages can take minutes. uv may download the target Python if it isn't installed.
@@ -248,8 +269,9 @@ network access to PyPI.
 
 ## Limits
 
-- Only packages from PyPI are checked. Git, path and URL dependencies, and versions from
-  other indexes (such as `torch==2.1.2+cu121`), are listed as not checked.
+- Versions from other indexes (such as `torch==2.1.2+cu121`) and non-git version control
+  (Mercurial, Subversion, Bazaar) are listed as not checked. Private git repositories work
+  only if `git` can reach them without a prompt.
 - The checks are static. A `setup.py` that fails for a reason not in the table above, or
   that needs a compiler or system library you don't have, isn't caught.
 - Requirements files are not resolved: only the packages they list are checked, not their
