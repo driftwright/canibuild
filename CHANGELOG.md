@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0 (2026-12-05)
+
 - A loop over literal `Extension(...).sources` is followed, including inside
   `build_ext.finalize_options`, so `pkg_resources` imported only to cythonize
   missing `.c` files is ignored when the sdist already ships them. uvloop 0.22.1
