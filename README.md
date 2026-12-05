@@ -87,7 +87,14 @@ imports, and parses them with `ast`. It never runs code from a package.
 | `free-threading-limited-api` | free-threaded 3.13t or 3.14t: the build enables the limited C API (`py_limited_api` in `setup.cfg` or `setup.py`, or `Py_LIMITED_API` defined in a source file or `define_macros`), which [these builds reject](https://github.com/python/cpython/issues/111506) |
 
 An import inside a `try: ... except ImportError` is ignored. An import inside a function
-is reported as a warning, since it fails only if that code runs during the build.
+is reported as a warning, since it fails only if that code runs during the build. An
+import in a branch that a pip/uv build never takes is ignored too: a test on `sys.argv`
+for a command other than the ones setuptools' build backend runs (`egg_info`,
+`dist_info`, `bdist_wheel`, `sdist`, `editable_wheel`), directly or through a helper
+like pygame's `consume_arg("cython")`, or a check for a file the sdist doesn't contain
+(`os.path.exists`, `glob.glob`), followed through simple flag variables. pygame 2.6.1,
+for example, only imports Cython when its generated C files are missing, and msilib for
+`bdist_msi`. When a condition can't be worked out, the import is reported as before.
 Packages that build from source with no known problem are listed as such, with a note
 when they compile native code. When such a package has compiled wheels, just none for
 the target (say, wheels up to `cp313` but not `cp315` or `cp314t`), it is reported as a
@@ -227,6 +234,13 @@ Each finding gets one of these results:
 | `refuted` | The build succeeded. The finding no longer counts toward `--fail-on`. |
 | `timeout` | No result within `--verify-timeout` seconds (default 900). |
 | `skipped` | uv isn't installed, the target platform isn't this machine (the detail names both), or uv couldn't create an environment for the target Python. |
+| `builds` | For `no-wheel-for-python`: the sdist built on the target Python. It stays a warning, since the install still needs a compiler. |
+| `fails` | For `no-wheel-for-python`: the source build failed; the first error it printed is shown, and the finding becomes an error. |
+
+For example, msgpack 1.1.0 and numpy 1.26.4 build from source on 3.15 but fail on
+free-threaded 3.14t (`unknown type name '__pyx_vectorcallfunc'` and `'PyObject' has no
+member named 'ob_refcnt'`). "Builds" only means the build finished: a package with an
+optional extension, such as PyYAML 6.0.1, may quietly install without it.
 
 Builds run one at a time, so `--verify` takes as long as the flagged builds do; large
 native packages can take minutes. uv may download the target Python if it isn't installed.

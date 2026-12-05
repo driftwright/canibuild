@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- `--verify` builds packages with a `no-wheel-for-python` warning on the target Python
+  and reports `builds`, or `fails` with the first error the build printed; a failing
+  build becomes an error. The summary line says how many of these builds worked.
+- setup.py imports in branches a pip/uv build never takes are no longer reported: tests
+  on `sys.argv` for commands other than the build backend's, helpers such as pygame's
+  `consume_arg`, and checks for files missing from the sdist. This removes the false
+  Cython and msilib findings for pygame 2.6.1.
+- A setup.py import from a directory it adds to `sys.path` (psutil's `_common`) counts
+  as local.
+- CI runs the tests on Python 3.14t and 3.15, and builds an example on both with
+  `--verify`.
+
 ## 0.4.0 (2026-12-05)
 
 - Free-threaded targets: `--python 3.14t` (or `cp314t`, or the running free-threaded
