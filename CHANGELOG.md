@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.9 (2026-12-05)
+
 - `c-api-removed` also flags the `PyArena` type, removed from the public C API in
   3.10, and `PyFutureFeatures`, removed in 3.13. When several removed symbols are
   present, the finding cites a type in a header first and lists the others, so
